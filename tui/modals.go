@@ -1403,6 +1403,10 @@ func (m *ModalSessionForm) colorFieldIdx() int {
 	return 8
 }
 
+func (m *ModalSessionForm) noStatsFieldIdx() int {
+	return m.colorFieldIdx() + 1
+}
+
 func (m *ModalSessionForm) getFieldText(idx int) string {
 	switch idx {
 	case 0:
@@ -1699,8 +1703,10 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 	}
 
 	colorNum := "9"
+	noStatsNum := "10"
 	if m.hasRepeatOrScopeField() {
 		colorNum = "10"
+		noStatsNum = "11"
 	}
 	colorDisplay := m.color
 	if colorDisplay == "" && m.fieldIdx != m.colorFieldIdx() {
@@ -1710,6 +1716,15 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 		label string
 		val   string
 	}{colorNum + ". Цвет подсветки:     ", colorDisplay})
+
+	noStatsDisplay := "[✓] Учитывается"
+	if m.noStats {
+		noStatsDisplay = "[⊘] Исключена"
+	}
+	fields = append(fields, struct {
+		label string
+		val   string
+	}{noStatsNum + ". В статистике:      ", noStatsDisplay})
 
 	if w < 54 {
 		fields[0].label = "1. Дата:"
@@ -1727,8 +1742,10 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 				fields[8].label = "9. Серия:"
 			}
 			fields[9].label = "10. Цвет:"
+			fields[10].label = "11. В стат.:"
 		} else {
 			fields[8].label = "9. Цвет:"
+			fields[9].label = "10. В стат.:"
 		}
 	}
 
@@ -1789,9 +1806,23 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 
 		valBg := BgInput
 		valFg := FgWhite
+		if i == m.noStatsFieldIdx() {
+			if m.noStats {
+				valFg = FgOrange
+			} else {
+				valFg = FgGreen
+			}
+			if isCur {
+				valBg = BgHighlight
+			}
+		}
 		s.Fill(valBoxX, rowY, valBoxW, 1, ' ', valFg, valBg)
 
-		drawFieldWithCursor(s, valBoxX+1, rowY, valBoxW-2, f.val, m.cursorPos, isCur, valFg, valBg, FgBlack, BgCyan)
+		if i == m.noStatsFieldIdx() {
+			s.DrawText(valBoxX+1, rowY, f.val, valFg, valBg, valBoxW-2, isCur, false, false)
+		} else {
+			drawFieldWithCursor(s, valBoxX+1, rowY, valBoxW-2, f.val, m.cursorPos, isCur, valFg, valBg, FgBlack, BgCyan)
+		}
 
 		if i == m.colorFieldIdx() && m.color != "" {
 			swatchX := valBoxX + valBoxW - 6
@@ -1805,7 +1836,9 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 
 		hasDropdown := false
 		switch i {
-		case 1, 2, 3, 6, 8, 9:
+		case 1, 2, 3, 6, 8:
+			hasDropdown = true
+		case m.colorFieldIdx():
 			hasDropdown = true
 		}
 
@@ -1832,6 +1865,8 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Ввод текста] Свой статус  [Space] След.  [→] Список  [Tab] Далее  [Enter] Сохранить", FgDim, BgModal)
 		case m.colorFieldIdx():
 			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Ввод HEX] #RRGGBB  [→/Space] Палитра  [Tab] Далее  [Enter] Сохранить", FgDim, BgModal)
+		case m.noStatsFieldIdx():
+			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Space/←/→] Переключить учёт в статистике  [Tab] Поля  [Enter] Сохранить", FgDim, BgModal)
 		case 8:
 			if !m.isEdit {
 				s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Tab] Поля  [→/Space] Выбрать повтор  [Enter] Сохранить  [Esc] Отмена", FgDim, BgModal)
@@ -1914,7 +1949,7 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 
 func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 	m.appRef = app
-	maxField := m.colorFieldIdx()
+	maxField := m.noStatsFieldIdx()
 
 	if m.pickerOpen {
 		switch {
@@ -2074,6 +2109,10 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		return true
 
 	case KeyLeft:
+		if m.fieldIdx == m.noStatsFieldIdx() {
+			m.noStats = !m.noStats
+			return true
+		}
 		if m.fieldIdx == 8 && m.hasRepeatOrScopeField() {
 			if !m.isEdit {
 				m.cycleRepeat()
@@ -2096,6 +2135,10 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		return true
 
 	case KeyRight, KeyF2:
+		if m.fieldIdx == m.noStatsFieldIdx() {
+			m.noStats = !m.noStats
+			return true
+		}
 		if !(m.fieldIdx == 8 && m.hasRepeatOrScopeField()) {
 			runes := []rune(m.getFieldText(m.fieldIdx))
 			if m.cursorPos > len(runes) {
@@ -2162,6 +2205,10 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		return true
 
 	case KeySpace:
+		if m.fieldIdx == m.noStatsFieldIdx() {
+			m.noStats = !m.noStats
+			return true
+		}
 		if m.fieldIdx == m.colorFieldIdx() {
 			m.openFormColorPicker()
 			return true
@@ -2170,6 +2217,9 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		return true
 
 	case KeyRune:
+		if m.fieldIdx == m.noStatsFieldIdx() {
+			return true
+		}
 		m.insertRuneAtCursor(k.Rune)
 		return true
 	}
@@ -2490,11 +2540,37 @@ func (m *ModalSessionForm) backspace() {
 	}
 }
 
+func isValidHexColorTUI(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", true
+	}
+	h := strings.TrimPrefix(v, "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 {
+		return "", false
+	}
+	for i := 0; i < 6; i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", false
+		}
+	}
+	return "#" + strings.ToLower(h), true
+}
+
 func (m *ModalSessionForm) save(app *App) bool {
 	refDate := app.today()
 	rawDate := strings.TrimSpace(m.dateStr)
 	d, valid, err := calendar.CheckDateInput(rawDate, refDate)
 	if err != nil {
+		if rawDate != "" {
+			m.fieldIdx = 0
+			app.setStatusMsg(fmt.Sprintf("⚠ Некорректная дата %q — введите ДД.ММ.ГГГГ", rawDate))
+			return false
+		}
 		d = refDate
 		valid = true
 	} else if !valid && app.cfg != nil && app.cfg.DateCheckMode != models.DateCheckOff {
@@ -2514,17 +2590,43 @@ func (m *ModalSessionForm) save(app *App) bool {
 		}
 	}
 
-	tm, err := parser.ParseTime(strings.TrimSpace(m.timeStr))
-	if err != nil {
+	rawTime := strings.TrimSpace(m.timeStr)
+	var tm time.Time
+	if rawTime == "" {
 		tm, _ = parser.ParseTime("10:00")
+	} else {
+		var tErr error
+		tm, tErr = parser.ParseTime(rawTime)
+		if tErr != nil {
+			m.fieldIdx = 1
+			app.setStatusMsg(fmt.Sprintf("⚠ Некорректное время %q (формат ЧЧ:ММ)", rawTime))
+			return false
+		}
 	}
 
-	dur, _ := strconv.Atoi(strings.TrimSpace(m.durStr))
-	if dur <= 0 {
-		dur = 60
+	rawDur := strings.TrimSpace(m.durStr)
+	dur := 60
+	if rawDur != "" {
+		parsedDur, dErr := strconv.Atoi(rawDur)
+		if dErr != nil || parsedDur < 0 {
+			m.fieldIdx = 4
+			app.setStatusMsg(fmt.Sprintf("⚠ Некорректная длительность %q (введите число ≥ 0)", rawDur))
+			return false
+		}
+		dur = parsedDur
 	}
 
-	cashVal, _ := calendar.ParseCash(m.cashStr)
+	rawCash := strings.TrimSpace(m.cashStr)
+	var cashVal float64
+	if rawCash != "" {
+		var cErr error
+		cashVal, cErr = calendar.ParseCash(rawCash)
+		if cErr != nil {
+			m.fieldIdx = 5
+			app.setStatusMsg(fmt.Sprintf("⚠ Некорректное значение кэша %q (введите число)", rawCash))
+			return false
+		}
+	}
 
 	nameVal := strings.TrimSpace(m.name)
 	if nameVal == "" {
@@ -2536,8 +2638,14 @@ func (m *ModalSessionForm) save(app *App) bool {
 	colorVal := strings.TrimSpace(m.color)
 	if colorVal == "-" || strings.EqualFold(colorVal, "без подсветки") {
 		colorVal = ""
-	} else if colorVal != "" && !strings.HasPrefix(colorVal, "#") {
-		colorVal = "#" + colorVal
+	} else if colorVal != "" {
+		normHex, okHex := isValidHexColorTUI(colorVal)
+		if !okHex {
+			m.fieldIdx = m.colorFieldIdx()
+			app.setStatusMsg(fmt.Sprintf("⚠ Некорректный HEX-цвет %q (пример: #3b82f6)", colorVal))
+			return false
+		}
+		colorVal = normHex
 	}
 	m.color = colorVal
 
@@ -3966,7 +4074,7 @@ func (m *ModalSettings) Draw(s *Screen) {
 	if m.pickerOpen {
 		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 1, "[↑↓] Выбор  [Enter/Space] Применить  [Esc/←] Закрыть список", FgDim, BgModal)
 	} else {
-		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 1, "[↑↓] Выбор  [Space/→] Изменить  [Enter] Сохранить  [T] Шаблон  [Esc]", FgDim, BgModal)
+		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 1, "[↑↓] Выбор  [Space/→] Изм.  [R] Data Doctor  [T] Шаблон  [Enter] OK  [Esc]", FgDim, BgModal)
 	}
 
 	// Draw dropdown popup if open
@@ -4083,6 +4191,25 @@ func (m *ModalSettings) HandleKey(k Key, app *App) bool {
 	switch {
 	case k.Type == KeyEsc:
 		app.activeModal = nil
+		return true
+
+	case k.Type == KeyRune && (k.Rune == 'R' || k.Rune == 'К'):
+		// Data Doctor: diagnose & repair data integrity
+		issues := app.svc.Validate()
+		if len(issues) == 0 {
+			app.setStatusMsg("Data Doctor: проблем в данных не обнаружено ✓")
+			return true
+		}
+		changed := app.svc.Repair()
+		if changed > 0 {
+			if err := app.svc.Save(app.ctx); err != nil {
+				app.setStatusMsg("Data Doctor: ошибка сохранения — " + err.Error())
+				return true
+			}
+			app.lastDataMod = app.svc.DataFilesModTime()
+			app.reloadSessions()
+		}
+		app.setStatusMsg(fmt.Sprintf("Data Doctor: обнаружено %d, исправлено записей: %d", len(issues), changed))
 		return true
 
 	case k.Matches('t', 'е') && (m.selectedIdx == 14 || m.selectedIdx == 15):
@@ -4723,6 +4850,8 @@ func (m *ModalHelp) Draw(s *Screen) {
 		{"u / г", "Отменить последнее действие (Undo)"},
 		{"U / Г", "Учёт в статистике (вкл/исключить для записи или группы)"},
 		{"C / С", "Цвет записи: подсветка (одиночно или группе)"},
+		{"P / З", "Профили фильтров (загрузить / сохранить / удалить)"},
+		{"A / Ф", "Выбрать / снять выделение со всех записей периода"},
 		{"x / ч, X / Ч", "Экспорт в CSV [x] / Импорт из CSV или JSON [Shift+X]"},
 		{"b / и", "Календари записей (переключение / создание)"},
 		{"l / д", "Сортировка записей (Дата, Время, Имя, Тип...)"},
@@ -6536,11 +6665,12 @@ func (m *ModalImport) executeImport(app *App, path string) {
 // ModalFilter provides a full-featured terminal dialog for multi-criteria filtering
 // across Types, Statuses, Cash, Series, and more.
 type ModalFilter struct {
-	tab                 int // 0 = Types, 1 = Statuses, 2 = Cash & Series
+	tab                 int // 0 = Types, 1 = Statuses, 2 = Cash & Series, 3 = Ranges
 	subCol              int // 0 = Show [✓], 1 = Stats [#]
 	cursorTypes         int
 	cursorStatuses      int
 	cursorOther         int // 0..4 (cash), 5..7 (series), 8 (onlyUncounted)
+	cursorRange         int // 0: minCash, 1: maxCash, 2: minDur, 3: maxDur, 4: timeFrom, 5: timeTo
 	scrollOffset        int
 	types               []string
 	statuses            []string
@@ -6551,6 +6681,12 @@ type ModalFilter struct {
 	onlyUncounted       bool
 	cashMode            string // "all", "has_cash", "positive", "negative", "no_cash"
 	seriesMode          string // "all", "series_only", "single_only"
+	minCashStr          string
+	maxCashStr          string
+	minDurStr           string
+	maxDurStr           string
+	timeFromStr         string
+	timeToStr           string
 	typeCounts          map[string]int
 	statusCounts        map[string]int
 	cashCounts          map[string]int
@@ -6695,6 +6831,15 @@ func NewModalFilter(app *App) *ModalFilter {
 		series = "all"
 	}
 
+	minDurStr := ""
+	if app.filterMinDur > 0 {
+		minDurStr = strconv.Itoa(app.filterMinDur)
+	}
+	maxDurStr := ""
+	if app.filterMaxDur > 0 {
+		maxDurStr = strconv.Itoa(app.filterMaxDur)
+	}
+
 	return &ModalFilter{
 		tab:                 0,
 		types:               types,
@@ -6706,6 +6851,12 @@ func NewModalFilter(app *App) *ModalFilter {
 		onlyUncounted:       app.onlyUncounted,
 		cashMode:            cash,
 		seriesMode:          series,
+		minCashStr:          app.filterMinCash,
+		maxCashStr:          app.filterMaxCash,
+		minDurStr:           minDurStr,
+		maxDurStr:           maxDurStr,
+		timeFromStr:         app.filterTimeFrom,
+		timeToStr:           app.filterTimeTo,
 		typeCounts:          typeCounts,
 		statusCounts:        statusCounts,
 		cashCounts:          cashCounts,
@@ -6739,15 +6890,19 @@ func (m *ModalFilter) Draw(s *Screen) {
 	selTypesCount := len(m.typeSelected)
 	selStatusesCount := len(m.statusSelected)
 
-	t1 := fmt.Sprintf("1. Типы (%d)", selTypesCount)
-	t2 := fmt.Sprintf("2. Статусы (%d)", selStatusesCount)
-	t3 := "3. Кэш/Серии"
+	t1 := fmt.Sprintf("1.Типы(%d)", selTypesCount)
+	t2 := fmt.Sprintf("2.Статусы(%d)", selStatusesCount)
+	t3 := "3.Кэш/Серии"
 	if m.cashMode != "all" || m.seriesMode != "all" || m.onlyUncounted {
-		t3 = "3. Кэш/Серии (*)"
+		t3 = "3.Кэш/Серии*"
+	}
+	t4 := "4.Диапазоны"
+	if m.minCashStr != "" || m.maxCashStr != "" || m.minDurStr != "" || m.maxDurStr != "" || m.timeFromStr != "" || m.timeToStr != "" {
+		t4 = "4.Диапазоны*"
 	}
 
-	tabs := []string{t1, t2, t3}
-	curX := x + 3
+	tabs := []string{t1, t2, t3, t4}
+	curX := x + 2
 	for i, name := range tabs {
 		fg := FgMuted
 		bg := BgModal
@@ -6755,10 +6910,10 @@ func (m *ModalFilter) Draw(s *Screen) {
 			fg = FgWhite
 			bg = BgHighlight
 		}
-		label := fmt.Sprintf(" [%s] ", name)
+		label := fmt.Sprintf("[%s]", name)
 		lw := StringVisualWidth(label)
 		s.DrawText(curX, tabY, label, fg, bg, lw, i == m.tab, false, false)
-		curX += lw + 2
+		curX += lw + 1
 	}
 
 	s.Fill(x+1, y+2, w-2, 1, '─', BorderDim, BgModal)
@@ -6993,12 +7148,62 @@ func (m *ModalFilter) Draw(s *Screen) {
 		}
 		s.Fill(x+2, uncY, w-4, 1, ' ', FgOrange, uncBg)
 		s.DrawText(x+2, uncY, fmt.Sprintf("%s%s Только не учтённые в статистике записи", uncPrefix, uncCheck), FgOrange, uncBg, w-4, isCursorUnc, false, false)
+
+	case 3:
+		// Tab 3: Numeric & Time ranges
+		s.DrawText(x+3, contentY, "Введите границы диапазонов (оставьте пустым, чтобы не ограничивать):", FgCyan, BgModal, w-6, true, false, false)
+		rangeFields := []struct {
+			label       string
+			val         string
+			placeholder string
+		}{
+			{"Кэш от (мин.):           ", m.minCashStr, "напр. -500 или 100"},
+			{"Кэш до (макс.):          ", m.maxCashStr, "напр. 5000"},
+			{"Длительность от (мин):   ", m.minDurStr, "напр. 30"},
+			{"Длительность до (мин):   ", m.maxDurStr, "напр. 120"},
+			{"Время суток от (ЧЧ:ММ):  ", m.timeFromStr, "напр. 09:00"},
+			{"Время суток до (ЧЧ:ММ):  ", m.timeToStr, "напр. 18:00"},
+		}
+		for i, rf := range rangeFields {
+			rowY := contentY + 2 + i*2
+			if rowY >= y+h-3 {
+				break
+			}
+			isCur := m.cursorRange == i
+			lblFg := FgMuted
+			if isCur {
+				lblFg = FgCyan
+			}
+			s.DrawText(x+3, rowY, rf.label, lblFg, BgModal, 26, isCur, false, false)
+			boxX := x + 30
+			boxW := w - 33
+			if boxW < 12 {
+				boxW = 12
+			}
+			valBg := BgInput
+			valFg := FgWhite
+			if isCur {
+				valBg = BgHighlight
+			}
+			s.Fill(boxX, rowY, boxW, 1, ' ', valFg, valBg)
+			disp := rf.val
+			if disp == "" && !isCur {
+				disp = rf.placeholder
+				valFg = FgDim
+			} else if isCur {
+				disp += "█"
+			}
+			s.DrawText(boxX+1, rowY, disp, valFg, valBg, boxW-2, isCur, false, false)
+		}
 	}
 
 	// Footer instructions
 	footerY := y + h - 2
 	s.Fill(x+1, footerY-1, w-2, 1, '─', BorderDim, BgModal)
-	footerText := "[Tab] Вкладки  [←→] Колонки  [Space] Вкл/Выкл  [u] Учёт  [c] ✕ Сброс  [Enter] OK  [Esc] Отмена"
+	footerText := "[Tab] Вкладки  [Space] Выкл  [u] Учёт  [p] Профили  [c] Сброс  [Enter] OK  [Esc] Отмена"
+	if m.tab == 3 {
+		footerText = "[Tab/←→] Вкладки  [↑↓] Поля  [Ввод] Значение  [Del] Очистить поле  [Enter] OK  [Esc] Отмена"
+	}
 	s.DrawText(x+3, footerY, footerText, FgMuted, BgModal, w-6, false, false, false)
 }
 
@@ -7018,16 +7223,70 @@ func (m *ModalFilter) toggleStatusStats(stKey string) {
 	}
 }
 
+func (m *ModalFilter) rangeFieldPtr() *string {
+	switch m.cursorRange {
+	case 0:
+		return &m.minCashStr
+	case 1:
+		return &m.maxCashStr
+	case 2:
+		return &m.minDurStr
+	case 3:
+		return &m.maxDurStr
+	case 4:
+		return &m.timeFromStr
+	case 5:
+		return &m.timeToStr
+	}
+	return nil
+}
+
 func (m *ModalFilter) HandleKey(k Key, app *App) bool {
+	if m.tab == 3 {
+		switch k.Type {
+		case KeyBackspace:
+			if ptr := m.rangeFieldPtr(); ptr != nil && len(*ptr) > 0 {
+				r := []rune(*ptr)
+				*ptr = string(r[:len(r)-1])
+			}
+			return false
+		case KeyDelete:
+			if ptr := m.rangeFieldPtr(); ptr != nil {
+				*ptr = ""
+			}
+			return false
+		case KeyRune:
+			if ptr := m.rangeFieldPtr(); ptr != nil {
+				ch := k.Rune
+				if ch == ',' && (m.cursorRange == 0 || m.cursorRange == 1) {
+					ch = '.'
+				}
+				allowed := false
+				switch m.cursorRange {
+				case 0, 1: // Cash (signed float)
+					allowed = (ch >= '0' && ch <= '9') || ch == '.' || ch == '-'
+				case 2, 3: // Duration (positive int)
+					allowed = (ch >= '0' && ch <= '9')
+				case 4, 5: // Time HH:MM
+					allowed = (ch >= '0' && ch <= '9') || ch == ':'
+				}
+				if allowed && len(*ptr) < 12 {
+					*ptr += string(ch)
+				}
+				return false
+			}
+		}
+	}
+
 	switch {
 	case k.Type == KeyTab:
-		m.tab = (m.tab + 1) % 3
+		m.tab = (m.tab + 1) % 4
 		m.subCol = 0
 		m.scrollOffset = 0
 		return false
 
 	case k.Type == KeyBackTab:
-		m.tab = (m.tab + 2) % 3
+		m.tab = (m.tab + 3) % 4
 		m.subCol = 0
 		m.scrollOffset = 0
 		return false
@@ -7037,7 +7296,7 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 			m.subCol = 1
 			return false
 		}
-		m.tab = (m.tab + 1) % 3
+		m.tab = (m.tab + 1) % 4
 		m.subCol = 0
 		m.scrollOffset = 0
 		return false
@@ -7047,7 +7306,7 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 			m.subCol = 0
 			return false
 		}
-		m.tab = (m.tab + 2) % 3
+		m.tab = (m.tab + 3) % 4
 		m.subCol = 0
 		m.scrollOffset = 0
 		return false
@@ -7066,6 +7325,12 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 
 	case k.Matches('3', '3'):
 		m.tab = 2
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Matches('4', '4'):
+		m.tab = 3
 		m.subCol = 0
 		m.scrollOffset = 0
 		return false
@@ -7091,6 +7356,12 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 		m.onlyUncounted = false
 		m.cashMode = calendar.CashModeAll
 		m.seriesMode = "all"
+		m.minCashStr = ""
+		m.maxCashStr = ""
+		m.minDurStr = ""
+		m.maxDurStr = ""
+		m.timeFromStr = ""
+		m.timeToStr = ""
 		app.setStatusMsg("Все фильтры сброшены (выбраны все)")
 		return false
 
@@ -7122,6 +7393,10 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 		m.onlyUncounted = !m.onlyUncounted
 		return false
 
+	case k.Matches('p', 'з'):
+		app.activeModal = NewModalFilterProfiles(app)
+		return true
+
 	case k.Matches('u', 'г') || k.Rune == '#' || k.Rune == 'U' || k.Rune == 'Г':
 		// Toggle stats accounting for current row
 		if m.tab == 0 && len(m.types) > 0 && m.cursorTypes < len(m.types) {
@@ -7147,6 +7422,10 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 			if m.cursorOther > 0 {
 				m.cursorOther--
 			}
+		case 3:
+			if m.cursorRange > 0 {
+				m.cursorRange--
+			}
 		}
 		return false
 
@@ -7163,6 +7442,10 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 		case 2:
 			if m.cursorOther < 8 {
 				m.cursorOther++
+			}
+		case 3:
+			if m.cursorRange < 5 {
+				m.cursorRange++
 			}
 		}
 		return false
@@ -7281,6 +7564,20 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 		app.onlyUncounted = m.onlyUncounted
 		app.filterCash = m.cashMode
 		app.filterSeries = m.seriesMode
+		app.filterMinCash = strings.TrimSpace(m.minCashStr)
+		app.filterMaxCash = strings.TrimSpace(m.maxCashStr)
+		if v, err := strconv.Atoi(strings.TrimSpace(m.minDurStr)); err == nil && v > 0 {
+			app.filterMinDur = v
+		} else {
+			app.filterMinDur = 0
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(m.maxDurStr)); err == nil && v > 0 {
+			app.filterMaxDur = v
+		} else {
+			app.filterMaxDur = 0
+		}
+		app.filterTimeFrom = strings.TrimSpace(m.timeFromStr)
+		app.filterTimeTo = strings.TrimSpace(m.timeToStr)
 		app.reloadSessions()
 		app.persistFilterState()
 		app.activeModal = nil
@@ -7288,5 +7585,227 @@ func (m *ModalFilter) HandleKey(k Key, app *App) bool {
 		return true
 	}
 
+	return false
+}
+
+// ----------------- FILTER PROFILES MODAL -----------------
+
+type ModalFilterProfiles struct {
+	names        []string
+	cursor       int
+	scrollOffset int
+	savingMode   bool
+	saveName     string
+	activeName   string
+}
+
+func NewModalFilterProfiles(app *App) *ModalFilterProfiles {
+	m := &ModalFilterProfiles{
+		activeName: app.activeFilterProfile,
+	}
+	m.refreshNames(app)
+	return m
+}
+
+func (m *ModalFilterProfiles) refreshNames(app *App) {
+	m.names = nil
+	if app != nil && app.cfg != nil && len(app.cfg.FilterProfiles) > 0 {
+		for name := range app.cfg.FilterProfiles {
+			m.names = append(m.names, name)
+		}
+		sort.Strings(m.names)
+	}
+	if m.cursor >= len(m.names) && len(m.names) > 0 {
+		m.cursor = len(m.names) - 1
+	}
+	if len(m.names) == 0 {
+		m.cursor = 0
+	}
+}
+
+func (m *ModalFilterProfiles) Draw(s *Screen) {
+	w := 62
+	h := 18
+	if w > s.Width-2 {
+		w = s.Width - 2
+	}
+	if h > s.Height-2 {
+		h = s.Height - 2
+	}
+	x := (s.Width - w) / 2
+	y := (s.Height - h) / 2
+	if x < 1 {
+		x = 1
+	}
+	if y < 1 {
+		y = 1
+	}
+
+	s.DimBackdrop(x, y, w, h)
+	s.DrawBox(x, y, w, h, "Профили фильтров (общие с Web/CLI)", FgCyan, BorderBright, BgModal, true)
+
+	if m.savingMode {
+		s.DrawText(x+3, y+2, "Сохранить текущие активные фильтры как профиль:", FgMain, BgModal, w-6, true, false, false)
+		s.DrawText(x+3, y+4, "Название профиля:", FgCyan, BgModal, w-6, false, false, false)
+		boxW := w - 6
+		s.Fill(x+3, y+5, boxW, 1, ' ', FgWhite, BgHighlight)
+		s.DrawText(x+4, y+5, m.saveName+"█", FgWhite, BgHighlight, boxW-2, true, false, false)
+		s.DrawText(x+3, y+7, "Профиль сохраняется в config.json и доступен в TUI, Web и CLI.", FgDim, BgModal, w-6, false, false, false)
+		footerY := y + h - 2
+		s.Fill(x+1, footerY-1, w-2, 1, '─', BorderDim, BgModal)
+		s.DrawText(x+3, footerY, "[Enter] Сохранить профиль   [Esc] Назад к списку", FgMuted, BgModal, w-6, false, false, false)
+		return
+	}
+
+	contentY := y + 2
+	maxRows := h - 5
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	if len(m.names) == 0 {
+		s.DrawText(x+3, contentY+1, "Сохранённых профилей фильтров пока нет.", FgMuted, BgModal, w-6, false, false, false)
+		s.DrawText(x+3, contentY+3, "Нажмите [s] чтобы сохранить текущие фильтры как профиль.", FgCyan, BgModal, w-6, false, false, false)
+	} else {
+		if m.cursor < m.scrollOffset {
+			m.scrollOffset = m.cursor
+		}
+		if m.cursor >= m.scrollOffset+maxRows {
+			m.scrollOffset = m.cursor - maxRows + 1
+		}
+		for i := 0; i < maxRows; i++ {
+			idx := m.scrollOffset + i
+			if idx >= len(m.names) {
+				break
+			}
+			name := m.names[idx]
+			rowY := contentY + i
+			isCur := idx == m.cursor
+			isActive := name == m.activeName
+			fg := FgMain
+			bg := BgModal
+			prefix := "  "
+			if isCur {
+				fg = FgWhite
+				bg = BgHighlight
+				prefix = "► "
+			}
+			mark := "  "
+			if isActive {
+				mark = "● "
+				if !isCur {
+					fg = FgGreen
+				}
+			}
+			s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+			s.DrawText(x+2, rowY, prefix+mark+name, fg, bg, w-4, isCur || isActive, false, false)
+		}
+	}
+
+	footerY := y + h - 2
+	s.Fill(x+1, footerY-1, w-2, 1, '─', BorderDim, BgModal)
+	s.DrawText(x+3, footerY, "[Enter] Применить  [s] Сохранить текущ.  [d] Удалить  [c] Сброс  [Esc] Закрыть", FgMuted, BgModal, w-6, false, false, false)
+}
+
+func (m *ModalFilterProfiles) HandleKey(k Key, app *App) bool {
+	if m.savingMode {
+		switch k.Type {
+		case KeyEsc:
+			m.savingMode = false
+			return false
+		case KeyBackspace:
+			if len(m.saveName) > 0 {
+				r := []rune(m.saveName)
+				m.saveName = string(r[:len(r)-1])
+			}
+			return false
+		case KeyEnter:
+			name := strings.TrimSpace(m.saveName)
+			if name == "" {
+				app.setStatusMsg("Введите название профиля")
+				return false
+			}
+			prof := app.currentFilterProfile()
+			prof.Name = name
+			if app.cfg.FilterProfiles == nil {
+				app.cfg.FilterProfiles = make(map[string]models.FilterProfile)
+			}
+			app.cfg.FilterProfiles[name] = *prof
+			app.activeFilterProfile = name
+			m.activeName = name
+			app.persistConfig()
+			m.savingMode = false
+			m.saveName = ""
+			m.refreshNames(app)
+			app.setStatusMsg("Профиль фильтров сохранён: " + name)
+			return false
+		case KeySpace:
+			if len([]rune(m.saveName)) < 40 {
+				m.saveName += " "
+			}
+			return false
+		case KeyRune:
+			if len([]rune(m.saveName)) < 40 {
+				m.saveName += string(k.Rune)
+			}
+			return false
+		}
+		return false
+	}
+
+	switch {
+	case k.Type == KeyEsc:
+		app.activeModal = nil
+		return true
+	case k.Type == KeyUp:
+		if m.cursor > 0 {
+			m.cursor--
+		}
+		return false
+	case k.Type == KeyDown:
+		if m.cursor < len(m.names)-1 {
+			m.cursor++
+		}
+		return false
+	case k.Matches('s', 'ы') || k.Matches('a', 'ф'):
+		m.savingMode = true
+		m.saveName = app.activeFilterProfile
+		return false
+	case k.Matches('d', 'в') || k.Type == KeyDelete:
+		if len(m.names) > 0 && m.cursor < len(m.names) {
+			target := m.names[m.cursor]
+			if app.cfg != nil && app.cfg.FilterProfiles != nil {
+				delete(app.cfg.FilterProfiles, target)
+				if app.activeFilterProfile == target {
+					app.activeFilterProfile = ""
+					m.activeName = ""
+				}
+				app.persistConfig()
+				m.refreshNames(app)
+				app.setStatusMsg("Профиль фильтров удалён: " + target)
+			}
+		}
+		return false
+	case k.Matches('c', 'с'):
+		app.clearAllFilters()
+		m.activeName = ""
+		app.setStatusMsg("Активные фильтры сброшены")
+		app.activeModal = nil
+		return true
+	case k.Type == KeyEnter:
+		if len(m.names) > 0 && m.cursor < len(m.names) {
+			name := m.names[m.cursor]
+			if prof, ok := app.cfg.FilterProfiles[name]; ok {
+				prof.Name = name
+				app.applyFilterProfile(&prof)
+				app.reloadSessions()
+				app.persistFilterState()
+				app.activeModal = nil
+				app.setStatusMsg(fmt.Sprintf("Применён профиль «%s» (записей: %d)", name, len(app.sessions)))
+				return true
+			}
+		}
+		return false
+	}
 	return false
 }

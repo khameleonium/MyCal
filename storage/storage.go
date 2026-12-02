@@ -30,6 +30,9 @@ func Load(ctx context.Context, dir, baseName, mode string) (cal *models.Calendar
 		}
 	}
 
+	unlock := lockDataDir(dir, baseName)
+	defer unlock()
+
 	var files []string
 	switch mode {
 	case models.SplitNone:
@@ -83,7 +86,7 @@ func loadFile(path string) (*models.Calendar, []string, error) {
 			base := filepath.Base(path)
 			if bak, bakErr := os.ReadFile(path + ".bak"); bakErr == nil {
 				if cal, ok := decode(bak); ok {
-					if writeErr := os.WriteFile(path, bak, 0o644); writeErr != nil {
+					if writeErr := os.WriteFile(path, bak, 0o600); writeErr != nil {
 						return cal, []string{fmt.Sprintf(
 							"файл %s отсутствовал; восстановлен из резервной копии в памяти, но записать его обратно не удалось (%s)",
 							base, reason(writeErr))}, nil
@@ -113,7 +116,7 @@ func loadFile(path string) (*models.Calendar, []string, error) {
 					corruptNote = fmt.Sprintf(" (повреждённый файл сохранён как %s)", filepath.Base(aside))
 				}
 			}
-			if writeErr := os.WriteFile(path, bak, 0o644); writeErr != nil {
+			if writeErr := os.WriteFile(path, bak, 0o600); writeErr != nil {
 				return cal, []string{fmt.Sprintf(
 					"файл %s повреждён; восстановлен из резервной копии в памяти, но записать его обратно не удалось (%s)%s",
 					base, reason(writeErr), corruptNote)}, nil
@@ -165,6 +168,8 @@ func Save(ctx context.Context, dir, baseName string, cal *models.Calendar, mode 
 			return err
 		}
 	}
+	unlock := lockDataDir(dir, baseName)
+	defer unlock()
 	SortSessions(cal.Sessions)
 
 	switch mode {
@@ -274,7 +279,7 @@ func writeJSON(path string, cal *models.Calendar) error {
 	data = append(data, '\n')
 
 	if cur, err := os.ReadFile(path); err == nil {
-		if err := os.WriteFile(path+".bak", cur, 0o644); err != nil {
+		if err := os.WriteFile(path+".bak", cur, 0o600); err != nil {
 			warn("не удалось создать резервную копию %s: %s", filepath.Base(path)+".bak", reason(err))
 		}
 	}

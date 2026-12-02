@@ -478,10 +478,12 @@ func (a *App) askColorPicker(current string) (string, bool) {
 	case "9":
 		hex := strings.TrimSpace(a.prompt("Введите HEX цвет (#RRGGBB):"))
 		if hex != "" && !isCancel(hex) {
-			if !strings.HasPrefix(hex, "#") {
-				hex = "#" + hex
+			parsed, okHex := parseColorArg(hex)
+			if !okHex || parsed == "" {
+				fmt.Println(color.Red(errMark + " Некорректный HEX-цвет (пример: #ef4444)"))
+				return "", false
 			}
-			return hex, true
+			return parsed, true
 		}
 		return "", false
 	case "0", "-":
@@ -560,4 +562,46 @@ func (a *App) setColorCLI(id, colorArg string) {
 	} else {
 		fmt.Println(color.Green(okMark+" Цвет подсветки установлен: ") + color.Hex(newColor, "██") + " " + newColor)
 	}
+}
+
+func (a *App) toggleNoStatsCLI(id string) {
+	session, ok := a.svc.ByID(id)
+	if !ok {
+		fmt.Println(color.Red(errMark + " Запись не найдена: " + id))
+		return
+	}
+	next := !session.NoStats
+	patch := calendar.Patch{NoStats: &next}
+	if _, _, err := a.svc.UpdateEntry(a.ctx, a.cfg, session.ID, calendar.UpdateInput{Patch: patch}); err != nil {
+		fmt.Println(color.Red(errMark + " " + err.Error()))
+		return
+	}
+	if next {
+		fmt.Println(color.Yellow(okMark + " Запись исключена из статистики [⊘]: " + session.Name))
+	} else {
+		fmt.Println(color.Green(okMark + " Запись снова учитывается в статистике: " + session.Name))
+	}
+}
+
+func (a *App) setStatusCLI(id string) {
+	session, ok := a.svc.ByID(id)
+	if !ok {
+		fmt.Println(color.Red(errMark + " Запись не найдена: " + id))
+		return
+	}
+	st, okPick := a.askStatus(session.Status)
+	if !okPick {
+		fmt.Println(color.Yellow(warnMark + " Смена статуса отменена"))
+		return
+	}
+	if st == session.Status {
+		fmt.Println(color.Yellow(warnMark + " Статус не изменился"))
+		return
+	}
+	patch := calendar.Patch{Status: &st}
+	if _, _, err := a.svc.UpdateEntry(a.ctx, a.cfg, session.ID, calendar.UpdateInput{Patch: patch}); err != nil {
+		fmt.Println(color.Red(errMark + " " + err.Error()))
+		return
+	}
+	fmt.Println(color.Green(okMark + " Статус обновлён → " + calendar.FormatStatusDisplay(st)))
 }

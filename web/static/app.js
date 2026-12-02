@@ -104,7 +104,12 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  let lastFocusRefreshAt = 0;
   window.addEventListener("focus", () => {
+    if (document.querySelector("dialog[open]")) return;
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < 5000) return;
+    lastFocusRefreshAt = now;
     fetchTypes();
     fetchStatuses();
     refreshData();
@@ -199,17 +204,131 @@ function t(key, fallback) {
   return fallback !== undefined ? fallback : key;
 }
 
-function downloadLocaleTemplate() {
+function showToast(message, type = "info", durationMs = 4000) {
+  const container = document.getElementById("toastContainer");
+  if (!container) return;
+  const item = document.createElement("div");
+  item.className = `toast-item toast-${type}`;
+  const icon = type === "error" ? "✕" : type === "success" ? "✓" : type === "warning" ? "⚠" : "ℹ";
+  const iconSpan = document.createElement("span");
+  iconSpan.textContent = icon;
+  iconSpan.style.fontWeight = "700";
+  const textSpan = document.createElement("span");
+  textSpan.style.flex = "1";
+  textSpan.textContent = String(message || "");
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close-btn";
+  closeBtn.setAttribute("aria-label", "Закрыть уведомление");
+  closeBtn.textContent = "✕";
+
+  const dismiss = () => {
+    if (item.classList.contains("toast-hiding")) return;
+    item.classList.add("toast-hiding");
+    setTimeout(() => item.remove(), 200);
+  };
+  closeBtn.addEventListener("click", dismiss);
+
+  item.appendChild(iconSpan);
+  item.appendChild(textSpan);
+  item.appendChild(closeBtn);
+  container.appendChild(item);
+
+  if (durationMs > 0) {
+    setTimeout(dismiss, durationMs);
+  }
+}
+
+let confirmModalResolver = null;
+
+function openConfirmModal({ title = "Подтверждение", message = "", confirmLabel = "Подтвердить", danger = false }) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("modalConfirm");
+    if (!modal) {
+      resolve(false);
+      return;
+    }
+    if (confirmModalResolver) {
+      confirmModalResolver(false);
+      confirmModalResolver = null;
+    }
+    confirmModalResolver = resolve;
+
+    const titleEl = document.getElementById("confirmModalTitle");
+    const msgEl = document.getElementById("confirmModalMessage");
+    const okBtn = document.getElementById("confirmModalOkBtn");
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (okBtn) {
+      okBtn.textContent = confirmLabel;
+      okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+    }
+    const onNativeClose = () => {
+      modal.removeEventListener("close", onNativeClose);
+      if (confirmModalResolver) {
+        const res = confirmModalResolver;
+        confirmModalResolver = null;
+        res(false);
+      }
+    };
+    modal.addEventListener("close", onNativeClose);
+    openModal("modalConfirm");
+  });
+}
+
+function resolveConfirmModal(accepted) {
+  const res = confirmModalResolver;
+  confirmModalResolver = null;
+  closeModal("modalConfirm");
+  if (res) res(!!accepted);
+}
+
+function openPromptModal(opts) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("modalInAppInput");
+    if (!modal) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      modal.removeEventListener("close", onCancel);
+      resolve(val);
+    };
+    const onCancel = () => finish(null);
+    modal.addEventListener("close", onCancel);
+    openInAppInputModal({
+      ...opts,
+      onConfirm: (val) => finish(val),
+    });
+  });
+}
+
+async function downloadLocaleTemplate() {
   const baseLang = document.getElementById("cfgLanguage")?.value || state.currentLanguage || "ru";
-  const code = prompt("Введите 2-буквенный код нового языка (например: de, fr, es, it):", "custom");
+  const code = await openPromptModal({
+    title: "Шаблон перевода",
+    label: "2-буквенный код нового языка (например: de, fr, es, it):",
+    initialValue: "custom",
+    placeholder: "de",
+  });
   if (!code) return;
   const cleanCode = code.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (!cleanCode) {
-    alert("Недопустимый код языка");
+    showToast("Недопустимый код языка", "warning");
     return;
   }
-  const name = prompt("Введите название языка (например: Deutsch, Français, Español):", cleanCode.toUpperCase()) || cleanCode.toUpperCase();
-  const url = `/api/locale/template?base=${encodeURIComponent(baseLang)}&code=${encodeURIComponent(cleanCode)}&name=${encodeURIComponent(name.trim())}`;
+  const nameRaw = await openPromptModal({
+    title: "Название языка",
+    label: "Введите отображаемое название языка:",
+    initialValue: cleanCode.toUpperCase(),
+    placeholder: "Deutsch",
+  });
+  if (nameRaw === null) return;
+  const name = (nameRaw || cleanCode.toUpperCase()).trim() || cleanCode.toUpperCase();
+  const url = `/api/locale/template?base=${encodeURIComponent(baseLang)}&code=${encodeURIComponent(cleanCode)}&name=${encodeURIComponent(name)}`;
   const a = document.createElement("a");
   a.href = url;
   a.download = `mycal_locale--${cleanCode}.json`;
@@ -232,7 +351,9 @@ async function apiFetch(endpoint, options = {}) {
     }
     return await res.json();
   } catch (err) {
-    console.error("API Error:", err);
+    if (err && err.name !== "AbortError") {
+      console.error("API Error:", err);
+    }
     throw err;
   }
 }
@@ -349,9 +470,26 @@ async function fetchConfig() {
   }
 }
 
+let refreshAbortCtrl = null;
+let refreshSeq = 0;
+
 async function refreshData() {
   const feed = document.getElementById("sessionFeed");
-  feed.innerHTML = '<div class="loading-state">Загрузка записей...</div>';
+  const prevScrollTop = feed ? feed.scrollTop : 0;
+  if (feed) {
+    if (!state.initialLoadDone && feed.children.length === 0) {
+      feed.innerHTML = '<div class="loading-state">Загрузка записей...</div>';
+    } else {
+      feed.classList.add("is-loading");
+    }
+  }
+
+  if (refreshAbortCtrl) {
+    refreshAbortCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  refreshAbortCtrl = ctrl;
+  const seq = ++refreshSeq;
 
   try {
     const params = new URLSearchParams();
@@ -377,10 +515,11 @@ async function refreshData() {
     }
 
     if (state.selectedTypes !== null) {
+      params.set("multi", "1");
       if (state.selectedTypes.size === 0) {
         params.set("type", "__none__");
       } else {
-        params.set("type", Array.from(state.selectedTypes).join(","));
+        state.selectedTypes.forEach(t => params.append("type", t));
       }
       if (state.selectedStatsTypes === null) {
         params.set("stats_type", "__all__");
@@ -388,18 +527,20 @@ async function refreshData() {
     }
 
     if (state.selectedStatsTypes !== null) {
+      params.set("multi", "1");
       if (state.selectedStatsTypes.size === 0) {
         params.set("stats_type", "__none__");
       } else {
-        params.set("stats_type", Array.from(state.selectedStatsTypes).join(","));
+        state.selectedStatsTypes.forEach(t => params.append("stats_type", t));
       }
     }
 
     if (state.selectedStatuses !== null) {
+      params.set("multi", "1");
       if (state.selectedStatuses.size === 0) {
         params.set("status", "__none__");
       } else {
-        params.set("status", Array.from(state.selectedStatuses).join(","));
+        state.selectedStatuses.forEach(st => params.append("status", st));
       }
       if (state.selectedStatsStatuses === null) {
         params.set("stats_status", "__all__");
@@ -407,10 +548,11 @@ async function refreshData() {
     }
 
     if (state.selectedStatsStatuses !== null) {
+      params.set("multi", "1");
       if (state.selectedStatsStatuses.size === 0) {
         params.set("stats_status", "__none__");
       } else {
-        params.set("stats_status", Array.from(state.selectedStatsStatuses).join(","));
+        state.selectedStatsStatuses.forEach(st => params.append("stats_status", st));
       }
     }
 
@@ -458,7 +600,8 @@ async function refreshData() {
       params.set("q", state.searchQuery);
     }
 
-    const data = await apiFetch(`/api/sessions?${params.toString()}`);
+    const data = await apiFetch(`/api/sessions?${params.toString()}`, { signal: ctrl.signal });
+    if (seq !== refreshSeq) return;
     state.sessions = data.sessions || [];
     state.canUndo = !!data.can_undo;
     state.undoDesc = data.undo_desc || "";
@@ -466,12 +609,13 @@ async function refreshData() {
     if (btnUndo) {
       btnUndo.disabled = !state.canUndo;
       btnUndo.title = state.canUndo
-        ? `Отменить: ${state.undoDesc} (u / Ctrl+Z)`
-        : "Нет действий для отмены (u / Ctrl+Z)";
+        ? `Отменить: ${state.undoDesc} (z / Ctrl+Z)`
+        : "Нет действий для отмены (z / Ctrl+Z)";
     }
     updateNamesDatalist();
 
     renderFeed();
+    if (feed) feed.scrollTop = prevScrollTop;
     renderMiniCalendar();
     syncPeriodButtons();
     renderStats(data);
@@ -492,7 +636,15 @@ async function refreshData() {
       clearInspector();
     }
   } catch (e) {
-    feed.innerHTML = `<div class="empty-feed-hint" style="color: var(--accent-red);">Ошибка загрузки: ${e.message}</div>`;
+    if (e && e.name === "AbortError") return;
+    if (seq !== refreshSeq) return;
+    if (feed) {
+      feed.innerHTML = `<div class="empty-feed-hint" style="color: var(--accent-red);">Ошибка загрузки: ${escapeHtml(e.message)}</div>`;
+    }
+  } finally {
+    if (seq === refreshSeq && feed) {
+      feed.classList.remove("is-loading");
+    }
   }
 }
 
@@ -721,13 +873,20 @@ function updateSortHeadersUI() {
   }
 }
 
-function hexToRgba(hex, alpha) {
-  if (!hex || typeof hex !== "string") return `rgba(255, 255, 255, ${alpha})`;
-  let h = hex.replace("#", "").trim();
-  if (h.length === 3) {
+function sanitizeHexColor(hex) {
+  if (!hex || typeof hex !== "string") return "";
+  let h = hex.trim().replace(/^#/, "");
+  if (h.length === 3 && /^[0-9a-fA-F]{3}$/.test(h)) {
     h = h.split("").map(c => c + c).join("");
   }
-  if (h.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return "";
+  return "#" + h.toLowerCase();
+}
+
+function hexToRgba(hex, alpha) {
+  const safe = sanitizeHexColor(hex);
+  if (!safe) return `rgba(255, 255, 255, ${alpha})`;
+  const h = safe.slice(1);
   const r = parseInt(h.substring(0, 2), 16);
   const g = parseInt(h.substring(2, 4), 16);
   const b = parseInt(h.substring(4, 6), 16);
@@ -761,9 +920,10 @@ function renderSessionRowHTML(s) {
   // Ambient backlight / color styling
   let rowStyle = "";
   let backlightClass = "";
-  if (s.color) {
+  const safeColor = sanitizeHexColor(s.color);
+  if (safeColor) {
     backlightClass = "has-backlight";
-    rowStyle = `border-left-color: ${s.color} !important; background: linear-gradient(90deg, ${hexToRgba(s.color, 0.16)}, transparent 65%);`;
+    rowStyle = `border-left-color: ${safeColor} !important; background: linear-gradient(90deg, ${hexToRgba(safeColor, 0.16)}, transparent 65%);`;
   }
 
   // No stats badge
@@ -772,7 +932,7 @@ function renderSessionRowHTML(s) {
     : '';
 
   // Custom status color
-  const customStatusColor = (s.status && state.statusColors && state.statusColors[s.status]) || '';
+  const customStatusColor = sanitizeHexColor((s.status && state.statusColors && state.statusColors[s.status]) || '');
   const statusStyle = customStatusColor
     ? `style="border-color: ${customStatusColor}; color: ${customStatusColor}; background: ${hexToRgba(customStatusColor, 0.15)};"`
     : '';
@@ -847,15 +1007,33 @@ function renderFeed() {
   updateSortHeadersUI();
 
   if (state.sessions.length === 0) {
-    feed.innerHTML = `
-      <div class="empty-feed-hint">
-        <div style="font-size: 2rem; margin-bottom: 8px;">📭</div>
-        <div>В выбранном периоде записей не найдено.</div>
-        <div style="margin-top: 10px;">
-          <button type="button" class="btn btn-primary" onclick="openAddModal()">+ Добавить запись</button>
+    const pagerEl = document.getElementById("feedPager");
+    if (pagerEl) pagerEl.style.display = "none";
+
+    const activeFilters = typeof getActiveFiltersCount === "function" ? getActiveFiltersCount() : 0;
+    if (activeFilters > 0) {
+      feed.innerHTML = `
+        <div class="empty-feed-hint">
+          <div style="font-size: 2rem; margin-bottom: 8px;">🔍</div>
+          <div>По активным фильтрам (${activeFilters}) записей не найдено.</div>
+          <div style="margin-top: 12px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-primary" onclick="clearAllFilters()">✕ Сбросить фильтры</button>
+            <button type="button" class="btn btn-secondary" onclick="openAddModal()">+ Добавить запись</button>
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    } else {
+      feed.innerHTML = `
+        <div class="empty-feed-hint">
+          <div style="font-size: 2rem; margin-bottom: 8px;">📭</div>
+          <div>В выбранном периоде записей не найдено.</div>
+          <div style="margin-top: 10px;">
+            <button type="button" class="btn btn-primary" onclick="openAddModal()">+ Добавить запись</button>
+          </div>
+        </div>
+      `;
+    }
+    updateBatchUI();
     return;
   }
 
@@ -904,15 +1082,20 @@ function renderFeed() {
       groups.get(d).push(s);
     }
 
+    const showDurHeader = isFieldVisible("duration");
     for (const [dateStr, list] of groups.entries()) {
-      const dayTotalMin = list.reduce((sum, item) => sum + (item.duration || 0), 0);
-      const dayHours = (dayTotalMin / 60).toFixed(1);
+      let summaryText = `${list.length} зап.`;
+      if (showDurHeader) {
+        const dayTotalMin = list.reduce((sum, item) => sum + (item.no_stats ? 0 : (item.duration || 0)), 0);
+        const dayHours = (dayTotalMin / 60).toFixed(1);
+        summaryText += ` • ${dayHours} ч`;
+      }
 
       html += `
         <div class="date-header">
           <span>${formatDateHeader(dateStr)}</span>
           <div class="date-header-line"></div>
-          <span class="date-header-summary">${list.length} зап. • ${dayHours} ч</span>
+          <span class="date-header-summary">${summaryText}</span>
         </div>
       `;
 
@@ -1020,19 +1203,19 @@ function renderTypesFilter() {
     }
 
     html += `
-      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(t)}" onclick="toggleTypeRow('${escapeHtml(t)}')">
+      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(t)}" onclick="toggleTypeRow(this.dataset.name)">
         <span class="cb-icons-group">
           <span class="cb-icon ${isShown ? '' : 'unchecked'}" 
-                onclick="event.stopPropagation(); toggleTypeFilter('${escapeHtml(t)}')" 
+                onclick="event.stopPropagation(); toggleTypeFilter(this.closest('[data-name]').dataset.name)" 
                 title="${isShown ? 'Показывается в ленте (клик для скрытия)' : 'Скрыто из ленты (клик для показа)'}">${isShown ? '[✓]' : '[ ]'}</span>
           <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
-                onclick="event.stopPropagation(); toggleTypeStatsFilter('${escapeHtml(t)}')" 
+                onclick="event.stopPropagation(); toggleTypeStatsFilter(this.closest('[data-name]').dataset.name)" 
                 title="${isCounted ? 'Учитывается в статистике (клик для исключения)' : 'Исключено из статистики (клик для учёта)'}">${isCounted ? '[#]' : '[ ]'}</span>
         </span>
         <span class="type-name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:2px;" 
               title="${escapeHtml(t)} (клик для переключения показа и учёта)">${escapeHtml(t)}</span>
         <span class="type-count-badge">${count}</span>
-        ${t !== "(без типа)" ? `<button type="button" class="btn-icon-subtle" title="Удалить тип «${escapeHtml(t)}» из списков" onclick="event.stopPropagation(); deleteType('${escapeHtml(t)}')">✕</button>` : ''}
+        ${t !== "(без типа)" ? `<button type="button" class="btn-icon-subtle" title="Удалить тип «${escapeHtml(t)}» из списков" onclick="event.stopPropagation(); deleteType(this.closest('[data-name]').dataset.name)">✕</button>` : ''}
       </div>
     `;
   }
@@ -1071,7 +1254,7 @@ function renderStatusesFilter() {
   for (const st of allStatuses) {
     const isShown = isStatusSelected(st);
     const isCounted = isStatusCounted(st);
-    const customColor = (state.statusColors && state.statusColors[st]) || '';
+    const customColor = sanitizeHexColor((state.statusColors && state.statusColors[st]) || '');
     let count = 0;
     if (st === "(без статуса)") {
       count = state.sessions.filter(s => !s.status || s.status.trim() === "").length;
@@ -1082,13 +1265,13 @@ function renderStatusesFilter() {
     const dotHtml = customColor ? `<span style="width:7px; height:7px; border-radius:50%; background:${customColor}; display:inline-block; margin-right:4px; flex-shrink:0;"></span>` : '';
 
     html += `
-      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(st)}" onclick="toggleStatusRow('${escapeHtml(st)}')">
+      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(st)}" onclick="toggleStatusRow(this.dataset.name)">
         <span class="cb-icons-group">
           <span class="cb-icon ${isShown ? '' : 'unchecked'}" 
-                onclick="event.stopPropagation(); toggleStatusFilter('${escapeHtml(st)}')" 
+                onclick="event.stopPropagation(); toggleStatusFilter(this.closest('[data-name]').dataset.name)" 
                 title="${isShown ? 'Показывается в ленте (клик для скрытия)' : 'Скрыто из ленты (клик для показа)'}">${isShown ? '[✓]' : '[ ]'}</span>
           <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
-                onclick="event.stopPropagation(); toggleStatusStatsFilter('${escapeHtml(st)}')" 
+                onclick="event.stopPropagation(); toggleStatusStatsFilter(this.closest('[data-name]').dataset.name)" 
                 title="${isCounted ? 'Учитывается в статистике (клик для исключения)' : 'Исключено из статистики (клик для учёта)'}">${isCounted ? '[#]' : '[ ]'}</span>
         </span>
         ${dotHtml}
@@ -1186,7 +1369,7 @@ function renderActiveFiltersBar() {
         pills += `
           <span class="active-filter-pill">
             <span>🏷️ Показ: ${escapeHtml(t)}</span>
-            <span class="remove-pill" onclick="removeTypeFilter('${escapeHtml(t)}')" title="Удалить фильтр">✕</span>
+            <span class="remove-pill" data-name="${escapeHtml(t)}" onclick="removeTypeFilter(this.dataset.name)" title="Удалить фильтр">✕</span>
           </span>
         `;
       });
@@ -1217,7 +1400,7 @@ function renderActiveFiltersBar() {
         pills += `
           <span class="active-filter-pill">
             <span>📌 Показ: ${escapeHtml(st)}</span>
-            <span class="remove-pill" onclick="removeStatusFilter('${escapeHtml(st)}')" title="Удалить фильтр">✕</span>
+            <span class="remove-pill" data-name="${escapeHtml(st)}" onclick="removeStatusFilter(this.dataset.name)" title="Удалить фильтр">✕</span>
           </span>
         `;
       });
@@ -1743,7 +1926,7 @@ async function submitCreateStatusModal(e) {
       await selectNewStatus(name);
     }
   } catch (err) {
-    alert("Не удалось создать статус: " + err.message);
+    showToast("Не удалось создать статус: " + err.message, "error");
   }
 }
 
@@ -1841,7 +2024,7 @@ function renderMiniCalendar() {
     const isRowActive = (state.rangeStart === rowMonISO && state.rangeEnd === rowSunISO);
 
     // Week button
-    html += `<span class="cal-week-btn ${isRowActive ? 'active' : ''}" onclick="selectCalendarWeek('${rowMonISO}', '${rowSunISO}')" title="Выбрать неделю ${weekNum}">Н${weekNum}</span>`;
+    html += `<button type="button" class="cal-week-btn ${isRowActive ? 'active' : ''}" onclick="selectCalendarWeek('${rowMonISO}', '${rowSunISO}')" title="Выбрать неделю ${weekNum}">Н${weekNum}</button>`;
 
     // 7 days of this row
     for (let d = 0; d < 7; d++) {
@@ -1883,7 +2066,7 @@ function renderMiniCalendar() {
       if (isEnd) classes.push("range-end");
       if (hasEvents) classes.push("has-events");
 
-      html += `<span class="${classes.join(' ')}" onclick="selectCalendarDate('${cellISO}')" title="${formatISODate(cellISO)}${hasEvents ? ' (есть записи)' : ''}">${dayNum}</span>`;
+      html += `<button type="button" class="${classes.join(' ')}" onclick="selectCalendarDate('${cellISO}')" title="${formatISODate(cellISO)}${hasEvents ? ' (есть записи)' : ''}">${dayNum}</button>`;
     }
   }
 
@@ -2107,7 +2290,7 @@ function renderInspector(s) {
   }
 
   if (showStatus) {
-    const customStatusColor = (s.status && state.statusColors && state.statusColors[s.status]) || '';
+    const customStatusColor = sanitizeHexColor((s.status && state.statusColors && state.statusColors[s.status]) || '');
     const statusStyle = customStatusColor
       ? `style="border-color: ${customStatusColor}; color: ${customStatusColor}; background: ${hexToRgba(customStatusColor, 0.15)};"`
       : '';
@@ -2134,8 +2317,9 @@ function renderInspector(s) {
   `;
 
   // Color backlight
-  const colorSwatch = s.color
-    ? `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:${s.color}; vertical-align:middle; margin-right:4px; box-shadow: 0 0 4px ${s.color};"></span>${s.color}`
+  const safeInspectorColor = sanitizeHexColor(s.color);
+  const colorSwatch = safeInspectorColor
+    ? `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:${safeInspectorColor}; vertical-align:middle; margin-right:4px; box-shadow: 0 0 4px ${safeInspectorColor};"></span>${escapeHtml(safeInspectorColor)}`
     : 'Без цвета';
   html += `
     <div class="detail-field">
@@ -2189,7 +2373,7 @@ async function toggleSessionNoStats(id) {
     }
     refreshData();
   } catch (err) {
-    alert("Не удалось изменить учёт в статистике: " + err.message);
+    showToast("Не удалось изменить учёт в статистике: " + err.message, "error");
   }
 }
 
@@ -2280,16 +2464,16 @@ function renderStatusPickerPopup() {
 
   let html = statuses.map(st => {
     const meta = getStatusMeta(st);
-    const customColor = (state.statusColors && state.statusColors[st]) || '';
+    const customColor = sanitizeHexColor((state.statusColors && state.statusColors[st]) || '');
     const dotStyle = customColor ? `background-color: ${customColor}; box-shadow: 0 0 6px ${customColor};` : '';
     return `
-      <div style="display:flex;align-items:center;position:relative;">
-        <button type="button" class="status-opt-btn" style="flex:1;padding-right:26px;" onclick="selectNewStatus('${escapeHtml(st)}')">
+      <div style="display:flex;align-items:center;position:relative;" data-status="${escapeHtml(st)}">
+        <button type="button" class="status-opt-btn" style="flex:1;padding-right:26px;" onclick="selectNewStatus(this.closest('[data-status]').dataset.status)">
           <span class="st-dot ${meta.dot}" style="${dotStyle}"></span>
           <span>${escapeHtml(st)}</span>
           <span class="st-icon" style="${customColor ? `color:${customColor};` : ''}">${meta.icon}</span>
         </button>
-        <button type="button" class="status-del-btn" style="position:absolute;right:3px;" title="Удалить статус «${escapeHtml(st)}» из списков" onclick="event.stopPropagation(); deleteStatus('${escapeHtml(st)}')">✕</button>
+        <button type="button" class="status-del-btn" style="position:absolute;right:3px;" title="Удалить статус «${escapeHtml(st)}» из списков" onclick="event.stopPropagation(); deleteStatus(this.closest('[data-status]').dataset.status)">✕</button>
       </div>
     `;
   }).join("");
@@ -2350,7 +2534,7 @@ async function selectNewStatus(newStatus) {
       state.selectedBatchIds.clear();
       await refreshData();
     } catch (err) {
-      alert("Не удалось изменить статус записей: " + err.message);
+      showToast("Не удалось изменить статус записей: " + err.message, "error");
     }
     return;
   }
@@ -2375,7 +2559,7 @@ async function selectNewStatus(newStatus) {
       renderInspector(s);
     }
   } catch (err) {
-    alert("Не удалось изменить статус: " + err.message);
+    showToast("Не удалось изменить статус: " + err.message, "error");
   }
 }
 
@@ -2389,7 +2573,12 @@ async function promptCustomStatus() {
 
 async function deleteType(name) {
   if (!name) return;
-  const ok = confirm(`Удалить тип «${name}» из списков выбора?\n(В существующих записях этот тип сохранится обычным текстом)`);
+  const ok = await openConfirmModal({
+    title: "Удаление типа",
+    message: `Удалить тип «${name}» из списков выбора?\n(В существующих записях этот тип сохранится обычным текстом)`,
+    confirmLabel: "Удалить",
+    danger: true,
+  });
   if (!ok) return;
 
   try {
@@ -2410,13 +2599,18 @@ async function deleteType(name) {
     renderSettingsManageLists();
     await refreshData();
   } catch (err) {
-    alert("Ошибка удаления типа: " + err.message);
+    showToast("Ошибка удаления типа: " + err.message, "error");
   }
 }
 
 async function deleteStatus(name) {
   if (!name) return;
-  const ok = confirm(`Удалить статус «${name}» из списков выбора?\n(В существующих записях этот статус сохранится обычным текстом)`);
+  const ok = await openConfirmModal({
+    title: "Удаление статуса",
+    message: `Удалить статус «${name}» из списков выбора?\n(В существующих записях этот статус сохранится обычным текстом)`,
+    confirmLabel: "Удалить",
+    danger: true,
+  });
   if (!ok) return;
 
   try {
@@ -2433,7 +2627,7 @@ async function deleteStatus(name) {
     renderSettingsManageLists();
     await refreshData();
   } catch (err) {
-    alert("Ошибка удаления статуса: " + err.message);
+    showToast("Ошибка удаления статуса: " + err.message, "error");
   }
 }
 
@@ -2441,9 +2635,9 @@ function renderSettingsManageLists() {
   const typesContainer = document.getElementById("settingsTypesChips");
   if (typesContainer) {
     typesContainer.innerHTML = (state.types || []).map(t => `
-      <span class="manage-tag-chip">
+      <span class="manage-tag-chip" data-name="${escapeHtml(t)}">
         <span>${escapeHtml(t)}</span>
-        <button type="button" title="Удалить из списков выбора" onclick="deleteType('${escapeHtml(t)}')">✕</button>
+        <button type="button" title="Удалить из списков выбора" onclick="deleteType(this.closest('[data-name]').dataset.name)">✕</button>
       </span>
     `).join("") || '<span style="color:var(--text-dim);font-size:0.75rem;">Нет доступных типов</span>';
   }
@@ -2451,9 +2645,9 @@ function renderSettingsManageLists() {
   const statusesContainer = document.getElementById("settingsStatusesChips");
   if (statusesContainer) {
     statusesContainer.innerHTML = (state.statuses || []).map(st => `
-      <span class="manage-tag-chip">
+      <span class="manage-tag-chip" data-name="${escapeHtml(st)}">
         <span>${escapeHtml(st)}</span>
-        <button type="button" title="Удалить из списков выбора" onclick="deleteStatus('${escapeHtml(st)}')">✕</button>
+        <button type="button" title="Удалить из списков выбора" onclick="deleteStatus(this.closest('[data-name]').dataset.name)">✕</button>
       </span>
     `).join("") || '<span style="color:var(--text-dim);font-size:0.75rem;">Нет доступных статусов</span>';
   }
@@ -3075,7 +3269,7 @@ function confirmCustomRange() {
   const e = document.getElementById("rangeEndInput").value;
 
   if (!s || !e) {
-    alert("Пожалуйста, укажите обе даты: 'От' и 'До'");
+    showToast("Пожалуйста, укажите обе даты: 'От' и 'До'", "warning");
     return;
   }
 
@@ -3215,7 +3409,7 @@ async function loadAndRenderYearCalendar() {
     if (grid) grid.innerHTML = html;
   } catch (err) {
     if (grid) {
-      grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 30px; color: var(--accent-red);">Ошибка загрузки: ${err.message}</div>`;
+      grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 30px; color: var(--accent-red);">Ошибка загрузки: ${escapeHtml(err.message)}</div>`;
     }
   }
 }
@@ -3750,7 +3944,7 @@ function saveCurrentFilterProfile() {
         state.activeFilterProfile = name;
         updateFilterProfilesUI();
       } catch (err) {
-        alert("Ошибка сохранения профиля: " + err.message);
+        showToast("Ошибка сохранения профиля: " + err.message, "error");
       }
     }
   });
@@ -3760,7 +3954,13 @@ async function deleteCurrentFilterProfile() {
   const name = state.activeFilterProfile;
   if (!name) return;
 
-  if (!confirm(`Удалить профиль фильтров «${name}»?`)) return;
+  const ok = await openConfirmModal({
+    title: "Удаление профиля фильтров",
+    message: `Удалить профиль фильтров «${name}»?`,
+    confirmLabel: "Удалить",
+    danger: true,
+  });
+  if (!ok) return;
 
   try {
     const resp = await apiFetch(`/api/filter-profiles/${encodeURIComponent(name)}`, {
@@ -3774,7 +3974,7 @@ async function deleteCurrentFilterProfile() {
     state.activeFilterProfile = "";
     updateFilterProfilesUI();
   } catch (err) {
-    alert("Ошибка удаления профиля: " + err.message);
+    showToast("Ошибка удаления профиля: " + err.message, "error");
   }
 }
 
@@ -4043,13 +4243,21 @@ function getCurrentFilterProfile() {
 
 let persistFilterTimeout = null;
 
+let lastPersistedFilterJSON = null;
+
 function persistWebFilterState(immediate = false) {
   if (!state.initialLoadDone) return;
 
   const profile = getCurrentFilterProfile();
+  const serialized = profile ? JSON.stringify(profile) : "";
+  if (!immediate && serialized === lastPersistedFilterJSON) {
+    return;
+  }
+  lastPersistedFilterJSON = serialized;
+
   try {
     if (profile) {
-      localStorage.setItem("mycal_last_filter", JSON.stringify(profile));
+      localStorage.setItem("mycal_last_filter", serialized);
     } else {
       localStorage.removeItem("mycal_last_filter");
     }
@@ -4246,7 +4454,7 @@ async function applyBatchColor(color) {
     state.selectedBatchIds.clear();
     await refreshData();
   } catch (err) {
-    alert("Не удалось обновить цвет записей: " + err.message);
+    showToast("Не удалось обновить цвет записей: " + err.message, "error");
   }
 }
 
@@ -4266,7 +4474,7 @@ async function toggleBatchStatsAccounting() {
     state.selectedBatchIds.clear();
     await refreshData();
   } catch (err) {
-    alert("Не удалось обновить учёт записей: " + err.message);
+    showToast("Не удалось обновить учёт записей: " + err.message, "error");
   }
 }
 
@@ -4394,7 +4602,7 @@ async function handleBatchEditSubmit(e) {
     await fetchTypes();
     await refreshData();
   } catch (err) {
-    alert("Ошибка группового изменения: " + err.message);
+    showToast("Ошибка группового изменения: " + err.message, "error");
   }
 }
 
@@ -4436,7 +4644,7 @@ async function confirmBatchDelete() {
     }
     await refreshData();
   } catch (err) {
-    alert("Ошибка группового удаления: " + err.message);
+    showToast("Ошибка группового удаления: " + err.message, "error");
   }
 }
 
@@ -4692,7 +4900,7 @@ async function editFocusedField(field) {
         });
         await refreshData();
       } catch (err) {
-        alert("Ошибка обновления поля: " + err.message);
+        showToast("Ошибка обновления поля: " + err.message, "error");
       }
     }
   });
@@ -4797,7 +5005,7 @@ async function handleSessionFormSubmit(e) {
     const rawTime = (document.getElementById("formTime").value || "").trim();
     const parsed = parseTimeString(rawTime);
     if (!parsed && rawTime !== "") {
-      alert("Не удалось распознать время: «" + rawTime + "». Введите например 14:30, 14 30 или 930.");
+      showToast("Не удалось распознать время: «" + rawTime + "». Введите например 14:30, 14 30 или 930.", "warning");
       const fTime = document.getElementById("formTime");
       if (fTime) fTime.focus();
       return;
@@ -4823,7 +5031,7 @@ async function handleSessionFormSubmit(e) {
     if (notes && !isFieldVisible("name")) {
       names = ["Заметка"];
     } else {
-      alert("Укажите наименование записи");
+      showToast("Укажите наименование записи", "warning");
       return;
     }
   }
@@ -4876,7 +5084,7 @@ async function handleSessionFormSubmit(e) {
       setFocusedSession(id);
     }
   } catch (err) {
-    alert("Ошибка сохранения: " + err.message);
+    showToast("Ошибка сохранения: " + err.message, "error");
   }
 }
 
@@ -4931,7 +5139,7 @@ async function confirmDeleteSession() {
     state.focusedId = null;
     await refreshData();
   } catch (err) {
-    alert("Не удалось удалить запись: " + err.message);
+    showToast("Не удалось удалить запись: " + err.message, "error");
   }
 }
 
@@ -4948,7 +5156,7 @@ async function duplicateFocusedSession() {
       setFocusedSession(res.session.id);
     }
   } catch (err) {
-    alert("Не удалось дублировать запись: " + err.message);
+    showToast("Не удалось дублировать запись: " + err.message, "error");
   }
 }
 
@@ -5028,7 +5236,7 @@ function openFilterModal() {
     for (const st of allStatuses) {
       const isChecked = isStatusSelected(st);
       const isCounted = isStatusCounted(st);
-      const customColor = (state.statusColors && state.statusColors[st]) || '';
+      const customColor = sanitizeHexColor((state.statusColors && state.statusColors[st]) || '');
       let count = 0;
       if (st === "(без статуса)") {
         count = state.sessions.filter(s => !s.status || s.status.trim() === "").length;
@@ -5485,7 +5693,7 @@ function onCalendarFieldCheckChange() {
   const nameBox = document.getElementById("calFieldName");
   const notesBox = document.getElementById("calFieldNotes");
   if (nameBox && notesBox && !nameBox.checked && !notesBox.checked) {
-    alert("Хотя бы одно из полей «Наименование» или «Заметка» должно оставаться включённым!");
+    showToast("Хотя бы одно из полей «Наименование» или «Заметка» должно оставаться включённым!", "warning");
     nameBox.checked = true;
   }
 }
@@ -5519,7 +5727,7 @@ async function saveCalendarSettings() {
     }
   }
   if (checkedFields.length === 0) {
-    alert("Необходимо выбрать хотя бы одно поле");
+    showToast("Необходимо выбрать хотя бы одно поле", "warning");
     return;
   }
   const visible_fields = checkedFields.join("; ");
@@ -5553,14 +5761,20 @@ async function saveCalendarSettings() {
       const s = state.sessions.find(x => x.id === state.focusedId);
       renderInspector(s);
     }
-    alert("Настройки календаря успешно сохранены!");
+    showToast("Настройки календаря успешно сохранены!", "success");
   } catch (err) {
-    alert("Ошибка сохранения настроек календаря: " + err.message);
+    showToast("Ошибка сохранения настроек календаря: " + err.message, "error");
   }
 }
 
 async function resetCalendarSettings() {
-  if (!confirm("Сбросить все персональные настройки текущего календаря к общим?")) return;
+  const ok = await openConfirmModal({
+    title: "Сброс настроек календаря",
+    message: "Сбросить все персональные настройки текущего календаря к общим?",
+    confirmLabel: "Сбросить",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await apiFetch("/api/calendars/settings", {
       method: "POST",
@@ -5580,9 +5794,56 @@ async function resetCalendarSettings() {
       const s = state.sessions.find(x => x.id === state.focusedId);
       renderInspector(s);
     }
-    alert("Настройки календаря сброшены к общим!");
+    showToast("Настройки календаря сброшены к общим!", "success");
   } catch (err) {
-    alert("Ошибка сброса настроек календаря: " + err.message);
+    showToast("Ошибка сброса настроек календаря: " + err.message, "error");
+  }
+}
+
+async function runDataDoctorCheck() {
+  const out = document.getElementById("dataDoctorResult");
+  if (out) out.textContent = "Проверка базы данных...";
+  try {
+    const res = await apiFetch("/api/repair");
+    const count = res.count || 0;
+    if (count === 0) {
+      if (out) out.innerHTML = '<span style="color: var(--accent-green);">✓ Проблем в данных не обнаружено.</span>';
+      showToast("Data Doctor: проблем не обнаружено", "success");
+    } else {
+      const items = (res.issues || []).slice(0, 6).map(i => `• [${escapeHtml(i.ID || "—")}] ${escapeHtml(i.Detail || "")}`).join("<br>");
+      if (out) {
+        out.innerHTML = `<div style="color: var(--accent-orange); font-weight: 600;">⚠ Найдено проблем: ${count}</div><div style="margin-top:4px;">${items}</div>`;
+      }
+      showToast(`Data Doctor обнаружил проблем: ${count}`, "warning");
+    }
+  } catch (err) {
+    if (out) out.textContent = "Ошибка проверки: " + err.message;
+    showToast("Ошибка проверки данных: " + err.message, "error");
+  }
+}
+
+async function runDataDoctorRepair() {
+  const ok = await openConfirmModal({
+    title: "Data Doctor — починка данных",
+    message: "Исправить дубликаты ID, обнулить отрицательную длительность, нормализовать время и удалить записи с нечитаемыми ID?",
+    confirmLabel: "Выполнить починку",
+    danger: false,
+  });
+  if (!ok) return;
+  const out = document.getElementById("dataDoctorResult");
+  try {
+    const res = await apiFetch("/api/repair", { method: "POST" });
+    const fixed = res.fixed || 0;
+    if (fixed === 0) {
+      if (out) out.innerHTML = '<span style="color: var(--accent-green);">✓ База уже в порядке, исправлений не требуется.</span>';
+      showToast("Data Doctor: исправлений не требуется", "success");
+    } else {
+      if (out) out.innerHTML = `<span style="color: var(--accent-green);">✓ Исправлено/удалено записей: ${fixed}</span>`;
+      showToast(`Data Doctor: исправлено записей — ${fixed}`, "success");
+      await refreshData();
+    }
+  } catch (err) {
+    showToast("Ошибка починки данных: " + err.message, "error");
   }
 }
 
@@ -5744,9 +6005,9 @@ async function saveSettings() {
     await refreshData();
     closeModal("modalSettings");
     renderFeed();
-    alert("Настройки успешно сохранены!");
+    showToast("Настройки успешно сохранены!", "success");
   } catch (err) {
-    alert("Ошибка сохранения настроек: " + err.message);
+    showToast("Ошибка сохранения настроек: " + err.message, "error");
   }
 }
 
@@ -5809,13 +6070,13 @@ async function serviceAction(action) {
       body: JSON.stringify({ action, port }),
     });
     if (res.ok) {
-      alert("Команда службы выполнена успешно!");
+      showToast("Команда службы выполнена успешно!", "success");
       await fetchServiceStatus();
     } else {
-      alert("Ошибка: " + (res.error || "Неизвестная ошибка"));
+      showToast("Ошибка: " + (res.error || "Неизвестная ошибка"), "error");
     }
   } catch (err) {
-    alert("Ошибка службы: " + err.message);
+    showToast("Ошибка службы: " + err.message, "error");
   }
 }
 
@@ -5885,6 +6146,16 @@ function initGlobalKeyboard() {
     }
 
     if (e.key === "Escape") {
+      const ctxMenu = document.getElementById("rowContextMenu");
+      const statusPopup = document.getElementById("statusPickerPopup");
+      const ctxOpen = ctxMenu && ctxMenu.style.display !== "none" && ctxMenu.style.display !== "";
+      const statusOpen = statusPopup && statusPopup.style.display !== "none" && statusPopup.style.display !== "";
+      if (ctxOpen || statusOpen) {
+        e.preventDefault();
+        hideStatusPopup();
+        hideContextMenu();
+        return;
+      }
       if (getActiveFiltersCount() > 0) {
         e.preventDefault();
         clearAllFilters();
@@ -5892,9 +6163,14 @@ function initGlobalKeyboard() {
       }
     }
 
-    if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "я" || e.key === "Я")) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "z" || e.key === "Z" || e.key === "я" || e.key === "Я")) {
       e.preventDefault();
       undoLastAction();
+      return;
+    }
+
+    // Never hijack browser shortcuts like Ctrl+C, Ctrl+D, Ctrl+F, Ctrl+A, Ctrl+S, Ctrl+X
+    if (e.ctrlKey || e.metaKey || e.altKey) {
       return;
     }
 
@@ -5920,6 +6196,13 @@ function initGlobalKeyboard() {
         e.preventDefault();
         editFocusedSession();
         break;
+      case "C":
+      case "С":
+        if (state.focusedId) {
+          e.preventDefault();
+          openSessionColorPicker(state.focusedId);
+        }
+        break;
       case "c":
       case "с":
         e.preventDefault();
@@ -5937,6 +6220,14 @@ function initGlobalKeyboard() {
         break;
       case "u":
       case "г":
+      case "#":
+        if (state.focusedId) {
+          e.preventDefault();
+          toggleSessionNoStats(state.focusedId);
+        }
+        break;
+      case "z":
+      case "я":
         e.preventDefault();
         undoLastAction();
         break;
@@ -6173,7 +6464,7 @@ async function onCalendarSelectChange(val) {
     await Promise.all([fetchTypes(), fetchStatuses()]);
     await refreshData();
   } catch (err) {
-    alert("Не удалось переключить календарь: " + err.message);
+    showToast("Не удалось переключить календарь: " + err.message, "error");
     renderCalendarSelect();
   }
 }
@@ -6215,7 +6506,7 @@ async function handleCreateCalendarSubmit(e) {
   const key = inp ? inp.value.trim() : "";
   const split_mode = modeSel ? modeSel.value : "none";
   if (!key) {
-    alert("Введите префикс календаря");
+    showToast("Введите префикс календаря", "warning");
     return;
   }
   try {
@@ -6239,7 +6530,7 @@ async function handleCreateCalendarSubmit(e) {
     await Promise.all([fetchTypes(), fetchStatuses()]);
     await refreshData();
   } catch (err) {
-    alert("Не удалось создать календарь: " + err.message);
+    showToast("Не удалось создать календарь: " + err.message, "error");
   }
 }
 
@@ -6264,7 +6555,7 @@ async function cycleFocusedSessionStatus() {
       });
       await refreshData();
     } catch (err) {
-      alert("Не удалось сменить статус: " + err.message);
+      showToast("Не удалось сменить статус: " + err.message, "error");
     }
     return;
   }
@@ -6284,7 +6575,7 @@ async function cycleFocusedSessionStatus() {
     });
     await refreshData();
   } catch (err) {
-    alert("Не удалось сменить статус: " + err.message);
+    showToast("Не удалось сменить статус: " + err.message, "error");
   }
 }
 
@@ -6299,7 +6590,7 @@ async function undoLastAction() {
       await refreshData();
     }
   } catch (err) {
-    alert("Отмена действия: " + err.message);
+    showToast("Отмена действия: " + err.message, "warning");
   }
 }
 
@@ -6377,7 +6668,7 @@ async function handleMoveCalendarSubmit(e) {
   if (targetCalendar === "__custom__") {
     targetCalendar = customInp ? customInp.value.trim() : "";
     if (!targetCalendar) {
-      alert("Введите префикс целевого календаря");
+      showToast("Введите префикс целевого календаря", "warning");
       return;
     }
   }
@@ -6396,13 +6687,13 @@ async function handleMoveCalendarSubmit(e) {
     await fetchConfig();
     await refreshData();
   } catch (err) {
-    alert("Ошибка переноса записей: " + err.message);
+    showToast("Ошибка переноса записей: " + err.message, "error");
   }
 }
 
 async function exportCurrentSessionsCSV() {
   if (!state.sessions || state.sessions.length === 0) {
-    alert("Нет записей в текущей выборке для экспорта");
+    showToast("Нет записей в текущей выборке для экспорта", "warning");
     return;
   }
   const ids = state.sessions.map(s => s.id);
@@ -6426,7 +6717,7 @@ async function exportCurrentSessionsCSV() {
     a.remove();
     URL.revokeObjectURL(url);
   } catch (err) {
-    alert("Ошибка экспорта CSV: " + err.message);
+    showToast("Ошибка экспорта CSV: " + err.message, "error");
   }
 }
 
@@ -6453,11 +6744,11 @@ async function handleImportFileSelected(input) {
       }),
     });
     const addedCount = res.added !== undefined ? res.added : (res.imported || 0);
-    alert(`Импорт завершён:\n• Добавлено: ${addedCount}\n• Пропущено дубликатов: ${res.skipped || 0}`);
+    showToast(`Импорт завершён:\n• Добавлено: ${addedCount}\n• Пропущено дубликатов: ${res.skipped || 0}`, "success");
     await Promise.all([fetchTypes(), fetchStatuses()]);
     await refreshData();
   } catch (err) {
-    alert("Ошибка импорта файла: " + err.message);
+    showToast("Ошибка импорта файла: " + err.message, "error");
   } finally {
     input.value = "";
   }

@@ -14,7 +14,7 @@
 
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #8b9bb4;
 
   --accent-blue: #60a5fa;
   --accent-cyan: #38bdf8;
@@ -241,7 +241,7 @@
 
   --text-main: #0f172a;
   --text-muted: #334155;
-  --text-dim: #64748b;
+  --text-dim: #475569;
 
   --accent-blue: #2563eb;
   --accent-cyan: #0284c7;
@@ -3774,6 +3774,10 @@ dialog::backdrop {
   text-align: center;
 }
 .stats-uncounted-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
   color: var(--accent-orange);
   font-size: 0.78rem;
   font-weight: 600;
@@ -3782,4 +3786,102 @@ dialog::backdrop {
 }
 .stats-uncounted-link:hover {
   filter: brightness(1.2);
+}
+
+.session-feed.is-loading {
+  opacity: 0.65;
+  transition: opacity 0.12s ease;
+}
+
+/* Keyboard accessibility focus ring */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+button.cal-day-cell,
+button.cal-week-btn {
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  padding: 0;
+  color: inherit;
+}
+
+/* Non-blocking Toast notifications */
+.toast-container {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1px solid var(--border-mid);
+  border-left: 4px solid var(--accent-blue);
+  box-shadow: var(--shadow-md);
+  font-size: 0.84rem;
+  line-height: 1.35;
+  white-space: pre-line;
+  animation: toastSlideIn 0.18s ease-out;
+}
+
+.toast-item.toast-error {
+  border-left-color: var(--accent-red);
+}
+.toast-item.toast-success {
+  border-left-color: var(--accent-green);
+}
+.toast-item.toast-warning {
+  border-left-color: var(--accent-orange);
+}
+.toast-item.toast-hiding {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.toast-close-btn {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 0.85rem;
+  padding: 0 2px;
+  line-height: 1;
+}
+.toast-close-btn:hover {
+  color: var(--text-main);
+}
+
+@keyframes toastSlideIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 768px) {
+  .toast-container {
+    bottom: 72px;
+    right: 12px;
+    left: 12px;
+    max-width: none;
+  }
 }

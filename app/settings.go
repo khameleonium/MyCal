@@ -417,6 +417,7 @@ func (a *App) listsSettings() {
 		fmt.Println(color.Yellow("  Свои списки"))
 		fmt.Printf(" n | 1. Частые имена   [%d шт]\n", len(a.cfg.CustomNames))
 		fmt.Printf(" s | 2. Свои статусы   [%d шт]\n", len(a.cfg.CustomStatuses))
+		fmt.Printf(" c | 3. Цвета статусов [%d шт]\n", len(a.cfg.StatusColors))
 		fmt.Println(" q | 0. Назад")
 
 		choice, ok := a.menuChoice()
@@ -428,10 +429,50 @@ func (a *App) listsSettings() {
 			a.editStringList("Частые имена (для быстрого выбора)", "имя", &a.cfg.CustomNames)
 		case match(choice, "2", "s"):
 			a.editStringList("Свои статусы", "статус", &a.cfg.CustomStatuses)
+		case match(choice, "3", "c", "color", "цвет"):
+			a.editStatusColors()
 		case match(choice, "0", "q"):
 			return
 		default:
-			fmt.Println(color.Red(errMark + " Некорректный выбор (0–2)"))
+			fmt.Println(color.Red(errMark + " Некорректный выбор (0–3)"))
+		}
+	}
+}
+
+func (a *App) editStatusColors() {
+	for {
+		statuses := a.calendarStatuses(false)
+		fmt.Println()
+		fmt.Println(color.Yellow("  Цвета статусов (общие с TUI и Web)"))
+		for i, st := range statuses {
+			hex := a.cfg.GetStatusColor(st)
+			if hex != "" {
+				fmt.Printf("  %2d. %-22s %s %s\n", i+1, st, color.Hex(hex, "██"), hex)
+			} else {
+				fmt.Printf("  %2d. %-22s (по умолчанию)\n", i+1, st)
+			}
+		}
+		fmt.Println("   0. Назад")
+		in := strings.TrimSpace(a.prompt("Номер статуса для смены цвета (0 — назад):"))
+		if in == "" || in == "0" || isCancel(in) {
+			return
+		}
+		idx, err := strconv.Atoi(in)
+		if err != nil || idx < 1 || idx > len(statuses) {
+			fmt.Println(color.Red(errMark + " Некорректный выбор"))
+			continue
+		}
+		st := statuses[idx-1]
+		col, okPick := a.askColorPicker(a.cfg.GetStatusColor(st))
+		if !okPick {
+			continue
+		}
+		a.cfg.SetStatusColor(st, col)
+		a.saveConfig()
+		if col == "" {
+			fmt.Println(color.Green(okMark + " Цвет статуса «" + st + "» сброшен"))
+		} else {
+			fmt.Println(color.Green(okMark+" Цвет статуса «"+st+"» установлен: ") + color.Hex(col, "██") + " " + col)
 		}
 	}
 }

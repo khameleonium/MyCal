@@ -90,6 +90,9 @@ func (a *App) printSessions(ordered []models.Session) {
 		if showStatus && s.Status != "" {
 			b.WriteString(" [" + s.Status + "]")
 		}
+		if s.NoStats {
+			b.WriteString(" " + color.Orange("[⊘]"))
+		}
 		if showNotes && s.Notes != "" && !showType && !showDur {
 			b.WriteString(" — " + s.Notes)
 		}
@@ -134,6 +137,7 @@ func (a *App) printStats(sessions []models.Session) {
 	showType := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldType)
 	showDur := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldDuration)
 	showCash := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldCash)
+	showStatus := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldStatus)
 
 	st := calendar.ComputeStats(sessions)
 
@@ -169,6 +173,36 @@ func (a *App) printStats(sessions []models.Session) {
 			fmt.Printf(statFmt+"\n", "    "+name+":", statStr)
 		}
 		fmt.Println("  " + sep[:36])
+	}
+	if showStatus && len(st.StatusCounts) > 0 {
+		type stRow struct {
+			name  string
+			count int
+		}
+		var stRows []stRow
+		for name, cnt := range st.StatusCounts {
+			if cnt > 0 {
+				stRows = append(stRows, stRow{name: name, count: cnt})
+			}
+		}
+		sort.Slice(stRows, func(i, j int) bool {
+			if stRows[i].count != stRows[j].count {
+				return stRows[i].count > stRows[j].count
+			}
+			return stRows[i].name < stRows[j].name
+		})
+		if len(stRows) > 0 {
+			fmt.Println()
+			fmt.Println(color.Yellow("  По статусам:"))
+			for _, sr := range stRows {
+				disp := sr.name
+				if disp == "" {
+					disp = calendar.EmptyStatusAltLabel
+				}
+				fmt.Printf(statFmt+"\n", "    "+disp+":", color.Cyan(fmt.Sprintf("%d зап.", sr.count)))
+			}
+			fmt.Println("  " + sep[:36])
+		}
 	}
 	if showDur {
 		totalStatStr := color.Orange(fmt.Sprintf("%.1f ч (%d мин)", st.TotalHours, st.TotalMinutes))
@@ -258,12 +292,35 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 		label = currentLabel[0]
 	}
 
+	refreshOrdered := func(prevAll map[string]bool) {
+		listed := make(map[string]bool, len(ordered))
+		for _, item := range ordered {
+			listed[item.ID] = true
+		}
+		var updated []models.Session
+		for _, item := range a.svc.All() {
+			if listed[item.ID] || !prevAll[item.ID] {
+				updated = append(updated, item)
+			}
+		}
+		ordered = updated
+		a.displayList(ordered, label)
+	}
+	snapshotAllIDs := func() map[string]bool {
+		all := a.svc.All()
+		ids := make(map[string]bool, len(all))
+		for _, item := range all {
+			ids[item.ID] = true
+		}
+		return ids
+	}
+
 	for {
 		fmt.Println()
 		if a.cfg.ShowHints {
-			fmt.Println(color.Cyan("  → '1' подробности, 'f' фильтр, 't' типы, '\\1' правка, 'c1' дубль, 'C1' цвет, 'd1' удал., 'm1' перенос, 'u' отменить, '/лук' поиск, 'all' все"))
+			fmt.Println(color.Cyan("  → '1' детали, 'f' фильтр, 't' типы, 'l' сорт., '\\1' правка, 's1' статус, '#1' учёт, 'C1' цвет, 'c1' дубль, 'd1' удал., 'm1' перенос, 'u' отмена"))
 		}
-		a.printPrompt("Номер/ID — подробности  |  f — фильтр  |  t — по типам  |  \\N — правка  |  cN — дубль  |  CN — цвет  |  dN — удал.  |  mN — перенос  |  u — отмена  |  Enter — назад > ")
+		a.printPrompt("№/ID детали | f фильтр | t типы | l сорт. | \\N правка | sN статус | #N учёт | CN цвет | cN дубль | dN удал. | mN перенос | u отмена | Enter назад > ")
 		in, ok := a.readLine()
 		in = strings.TrimSpace(in)
 		if !ok || in == "" {
@@ -272,7 +329,17 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 
 		// Undo command: "u", "г", "undo"
 		if match(in, "u", "г", "undo") {
+			prevAll := snapshotAllIDs()
 			a.undoCLI()
+			refreshOrdered(prevAll)
+			continue
+		}
+
+		// Sort command: "l", "д", "sort", "сорт"
+		if match(in, "l", "д", "sort", "сорт") {
+			if a.sortSessionsInteractive(ordered) {
+				a.displayList(ordered, label)
+			}
 			continue
 		}
 
@@ -343,6 +410,8 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 		isMove := false
 		isColor := false
 		isDelete := false
+		isNoStats := false
+		isStatus := false
 		for _, colP := range []string{"color", "цвет", "col", "C", "С"} {
 			matchedPrefix := false
 			if colP == "C" || colP == "С" {
@@ -367,6 +436,8 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 				{[]string{"c", "с"}, &isClone},
 				{[]string{"m", "ь"}, &isMove},
 				{[]string{"del", "d", "в"}, &isDelete},
+				{[]string{"#", "u", "г"}, &isNoStats},
+				{[]string{"s", "ы", "v", "м"}, &isStatus},
 			}
 			lowerTrimmed := strings.ToLower(trimmedIn)
 			for _, ap := range actionPrefixes {
@@ -388,7 +459,7 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 			}
 		}
 
-		target, edit := trimmedIn, strings.HasPrefix(in, "\\") && !isClone && !isMove && !isColor && !isDelete
+		target, edit := trimmedIn, strings.HasPrefix(in, "\\") && !isClone && !isMove && !isColor && !isDelete && !isNoStats && !isStatus
 		id := target
 		if idx, err := strconv.Atoi(target); err == nil && idx >= 1 && idx <= len(ordered) {
 			id = ordered[idx-1].ID
@@ -402,15 +473,33 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 		}
 		switch {
 		case isColor:
+			prevAll := snapshotAllIDs()
 			a.setColorCLI(s.ID, "")
+			refreshOrdered(prevAll)
+		case isNoStats:
+			prevAll := snapshotAllIDs()
+			a.toggleNoStatsCLI(s.ID)
+			refreshOrdered(prevAll)
+		case isStatus:
+			prevAll := snapshotAllIDs()
+			a.setStatusCLI(s.ID)
+			refreshOrdered(prevAll)
 		case isClone:
+			prevAll := snapshotAllIDs()
 			a.duplicateSessionCLI(s)
+			refreshOrdered(prevAll)
 		case isMove:
+			prevAll := snapshotAllIDs()
 			a.moveSessionCLI(s)
+			refreshOrdered(prevAll)
 		case isDelete:
+			prevAll := snapshotAllIDs()
 			a.deleteByID(s.ID)
+			refreshOrdered(prevAll)
 		case edit:
+			prevAll := snapshotAllIDs()
 			a.editSession(s.ID)
+			refreshOrdered(prevAll)
 		default:
 			a.showSessionDetail(s)
 		}
@@ -537,4 +626,94 @@ func dash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+func (a *App) sortSessionsInteractive(ordered []models.Session) bool {
+	fmt.Println()
+	fmt.Println(color.Yellow(hdrSep + " Сортировка списка " + hdrSep))
+	fmt.Println("  1. По дате и времени (по умолчанию)")
+	fmt.Println("  2. По наименованию")
+	fmt.Println("  3. По типу / категории")
+	fmt.Println("  4. По длительности")
+	fmt.Println("  5. По кэшу")
+	fmt.Println("  6. По статусу")
+	fmt.Println("  0. Отмена")
+	fieldChoice, ok := a.menuChoice()
+	if !ok || match(fieldChoice, "0", "q", "й") {
+		return false
+	}
+
+	var field string
+	switch strings.ToLower(strings.TrimSpace(fieldChoice)) {
+	case "1", "date", "дата":
+		field = "date"
+	case "2", "name", "имя":
+		field = "name"
+	case "3", "type", "тип":
+		field = "type"
+	case "4", "duration", "dur", "время":
+		field = "duration"
+	case "5", "cash", "кэш":
+		field = "cash"
+	case "6", "status", "статус":
+		field = "status"
+	default:
+		fmt.Println(color.Yellow(warnMark + " Некорректный выбор"))
+		return false
+	}
+
+	fmt.Println("Направление: 1. По возрастанию (↑)   2. По убыванию (↓)   [Enter = ↑]")
+	dirChoice, okDir := a.menuChoice()
+	if !okDir {
+		return false
+	}
+	asc := !match(dirChoice, "2", "desc", "d", "убыв")
+
+	sort.SliceStable(ordered, func(i, j int) bool {
+		x, y := ordered[i], ordered[j]
+		var less bool
+		switch field {
+		case "name":
+			lx, ly := strings.ToLower(x.Name), strings.ToLower(y.Name)
+			if lx == ly {
+				return x.ID < y.ID
+			}
+			less = lx < ly
+		case "type":
+			lx, ly := strings.ToLower(x.Type), strings.ToLower(y.Type)
+			if lx == ly {
+				return x.ID < y.ID
+			}
+			less = lx < ly
+		case "duration":
+			if x.Duration == y.Duration {
+				return x.ID < y.ID
+			}
+			less = x.Duration < y.Duration
+		case "cash":
+			if x.Cash == y.Cash {
+				return x.ID < y.ID
+			}
+			less = x.Cash < y.Cash
+		case "status":
+			lx, ly := strings.ToLower(x.Status), strings.ToLower(y.Status)
+			if lx == ly {
+				return x.ID < y.ID
+			}
+			less = lx < ly
+		default: // date
+			if x.Date() != y.Date() {
+				less = x.Date() < y.Date()
+			} else if x.Time != y.Time {
+				less = x.Time < y.Time
+			} else {
+				less = x.ID < y.ID
+			}
+		}
+		if !asc {
+			return !less
+		}
+		return less
+	})
+	return true
 }

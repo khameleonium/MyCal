@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -123,10 +123,35 @@ func LocalLANIPs() []string {
 }
 
 func (s *Server) checkAutoReload(ctx context.Context) {
+	// Fast path: read pointers & last mod times under RLock so concurrent GETs
+	// are not serialized by an exclusive write lock when nothing changed on disk.
+	s.mu.RLock()
+	svc := s.svc
+	cfgPath := s.cfgPath
+	lastDataMod := s.lastDataMod
+	lastCfgMod := s.lastCfgMod
+	s.mu.RUnlock()
+
+	needData := false
+	if svc != nil {
+		if dataMod := svc.DataFilesModTime(); !dataMod.IsZero() && dataMod.After(lastDataMod) {
+			needData = true
+		}
+	}
+	needCfg := false
+	if cfgPath != "" {
+		if fi, err := os.Stat(cfgPath); err == nil && fi.ModTime().After(lastCfgMod) {
+			needCfg = true
+		}
+	}
+	if !needData && !needCfg {
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 1. Check data file modification
+	// 1. Check data file modification (re-check under write lock)
 	if s.svc != nil {
 		dataMod := s.svc.DataFilesModTime()
 		if !dataMod.IsZero() && dataMod.After(s.lastDataMod) {
@@ -136,7 +161,7 @@ func (s *Server) checkAutoReload(ctx context.Context) {
 		}
 	}
 
-	// 2. Check config file modification
+	// 2. Check config file modification (re-check under write lock)
 	if s.cfgPath != "" {
 		if fi, err := os.Stat(s.cfgPath); err == nil {
 			if fi.ModTime().After(s.lastCfgMod) {
@@ -212,7 +237,12 @@ func (s *Server) Start(ctx context.Context, defaultPort int, shouldOpenBrowser b
 	}
 
 	httpServer := &http.Server{
-		Handler: s.Routes(),
+		Handler:           s.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
@@ -276,6 +306,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/calendars", s.handleCalendars)
 	mux.HandleFunc("/api/calendars/settings", s.handleCalendarSettings)
 	mux.HandleFunc("/api/info", s.handleInfo)
+	mux.HandleFunc("/api/repair", s.handleRepair)
 	mux.HandleFunc("/api/service/status", s.handleServiceStatus)
 	mux.HandleFunc("/api/service/action", s.handleServiceAction)
 	mux.HandleFunc("/api/locale/template", s.handleLocaleTemplate)
@@ -284,18 +315,119 @@ func (s *Server) Routes() http.Handler {
 	// Embedded Static Frontend
 	mux.Handle("/", StaticHandler())
 
-	return s.corsMiddleware(mux)
+	return s.securityMiddleware(mux)
 }
 
-func (s *Server) corsMiddleware(next http.Handler) http.Handler {
+func isLoopbackHost(host string) bool {
+	h := host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		h = parsedHost
+	}
+	h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	if r == nil || strings.TrimSpace(r.RemoteAddr) == "" {
+		return false
+	}
+	return isLoopbackHost(r.RemoteAddr)
+}
+
+func isAllowedOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	// Allow localhost <-> 127.0.0.1 <-> [::1] on the exact same port.
+	oHost, oPort, err1 := net.SplitHostPort(u.Host)
+	rHost, rPort, err2 := net.SplitHostPort(reqHost)
+	if err1 == nil && err2 == nil && oPort == rPort && isLoopbackHost(oHost) && isLoopbackHost(rHost) {
+		return true
+	}
+	return false
+}
+
+func sanitizeHexColor(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", true
+	}
+	h := strings.TrimPrefix(v, "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 {
+		return "", false
+	}
+	for i := 0; i < 6; i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", false
+		}
+	}
+	return "#" + strings.ToLower(h), true
+}
+
+func sanitizeFilenameToken(raw, fallback string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return fallback
+	}
+	if len(out) > 32 {
+		out = out[:32]
+	}
+	return out
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if !isAllowedOrigin(origin, r.Host) {
+				if r.Method == http.MethodOptions || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+					respondError(w, http.StatusForbidden, "Межсайтовые запросы (CORS) запрещены")
+					return
+				}
+				// For cross-origin GET, do not emit Access-Control-Allow-Origin so browser blocks reading the response.
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			}
+		}
+
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
+		// Limit request body size on API endpoints to prevent OOM DoS
+		if r.Body != nil && strings.HasPrefix(r.URL.Path, "/api/") {
+			var limit int64 = 1 << 20 // 1 MiB default
+			if r.URL.Path == "/api/import" {
+				limit = 10 << 20 // 10 MiB for CSV/JSON import
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -322,7 +454,6 @@ func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
 	period := q.Get("period")
 	startStr := q.Get("start")
 	endStr := q.Get("end")
-	typeFilter := q.Get("type")
 	searchQuery := q.Get("q")
 	dateStr := q.Get("date")
 
@@ -371,25 +502,40 @@ func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
 	// Build comprehensive FilterCriteria from query parameters
 	var fc calendar.FilterCriteria
 
-	if typeFilter != "" {
-		for _, t := range strings.Split(typeFilter, ",") {
-			t = strings.TrimSpace(t)
-			if t != "" {
-				fc.Types = append(fc.Types, t)
+	parseMultiParam := func(key string) []string {
+		vals := q[key]
+		if len(vals) == 0 {
+			return nil
+		}
+		if len(vals) > 1 || q.Get("multi") == "1" {
+			var out []string
+			for _, v := range vals {
+				v = strings.TrimSpace(v)
+				if v != "" {
+					out = append(out, v)
+				}
+			}
+			return out
+		}
+		var out []string
+		for _, v := range strings.Split(vals[0], ",") {
+			v = strings.TrimSpace(v)
+			if v != "" {
+				out = append(out, v)
 			}
 		}
+		return out
+	}
+
+	if types := parseMultiParam("type"); len(types) > 0 {
+		fc.Types = types
 	}
 	if q.Has("stats_type") {
 		statsTypeFilter := q.Get("stats_type")
 		if statsTypeFilter == "__all__" || statsTypeFilter == "all" {
 			fc.StatsTypes = nil
 		} else if statsTypeFilter != "" && statsTypeFilter != "__none__" {
-			for _, t := range strings.Split(statsTypeFilter, ",") {
-				t = strings.TrimSpace(t)
-				if t != "" {
-					fc.StatsTypes = append(fc.StatsTypes, t)
-				}
-			}
+			fc.StatsTypes = parseMultiParam("stats_type")
 		} else {
 			fc.StatsTypes = []string{"__none__"}
 		}
@@ -397,25 +543,15 @@ func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
 		fc.StatsTypes = append([]string(nil), fc.Types...)
 	}
 
-	if statusFilter := q.Get("status"); statusFilter != "" {
-		for _, st := range strings.Split(statusFilter, ",") {
-			st = strings.TrimSpace(st)
-			if st != "" {
-				fc.Statuses = append(fc.Statuses, st)
-			}
-		}
+	if statuses := parseMultiParam("status"); len(statuses) > 0 {
+		fc.Statuses = statuses
 	}
 	if q.Has("stats_status") {
 		statsStatusFilter := q.Get("stats_status")
 		if statsStatusFilter == "__all__" || statsStatusFilter == "all" {
 			fc.StatsStatuses = nil
 		} else if statsStatusFilter != "" && statsStatusFilter != "__none__" {
-			for _, st := range strings.Split(statsStatusFilter, ",") {
-				st = strings.TrimSpace(st)
-				if st != "" {
-					fc.StatsStatuses = append(fc.StatsStatuses, st)
-				}
-			}
+			fc.StatsStatuses = parseMultiParam("stats_status")
 		} else {
 			fc.StatsStatuses = []string{"__none__"}
 		}
@@ -540,6 +676,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cleanColor, okColor := sanitizeHexColor(req.Color)
+	if !okColor {
+		respondError(w, http.StatusBadRequest, "Некорректный формат цвета (ожидается HEX #RRGGBB)")
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -578,7 +720,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		Status:      strings.TrimSpace(req.Status),
 		Notes:       strings.TrimSpace(req.Notes),
 		NoStats:     req.NoStats,
-		Color:       strings.TrimSpace(req.Color),
+		Color:       cleanColor,
 		RepeatMode:  repeatMode,
 		RepeatDays:  req.RepeatDays,
 		RepeatUntil: repeatUntil,
@@ -699,6 +841,16 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request, id string
 		cashPtr = &c
 	}
 
+	var colorPtr *string
+	if req.Color != nil {
+		cleanColor, okColor := sanitizeHexColor(*req.Color)
+		if !okColor {
+			respondError(w, http.StatusBadRequest, "Некорректный формат цвета (ожидается HEX #RRGGBB)")
+			return
+		}
+		colorPtr = &cleanColor
+	}
+
 	patch := calendar.Patch{
 		Time:     req.Time,
 		Name:     req.Name,
@@ -708,7 +860,7 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request, id string
 		Status:   req.Status,
 		Cash:     cashPtr,
 		NoStats:  req.NoStats,
-		Color:    req.Color,
+		Color:    colorPtr,
 	}
 
 	scope := strings.ToLower(strings.TrimSpace(req.SeriesScope))
@@ -859,7 +1011,11 @@ func (s *Server) updateField(w http.ResponseWriter, r *http.Request, id string) 
 		}
 		patch.NoStats = &b
 	case "color", "цвет":
-		c := strings.TrimSpace(fmt.Sprintf("%v", req.Value))
+		c, okColor := sanitizeHexColor(fmt.Sprintf("%v", req.Value))
+		if !okColor {
+			respondError(w, http.StatusBadRequest, "Некорректный формат цвета (ожидается HEX #RRGGBB)")
+			return
+		}
 		patch.Color = &c
 	case "duration":
 		var dur int
@@ -1138,6 +1294,15 @@ func (s *Server) handleStatuses(w http.ResponseWriter, r *http.Request) {
 			toAdd = append(toAdd, req.Name)
 		}
 		toAdd = append(toAdd, req.Statuses...)
+
+		if req.Color != "" {
+			cleanColor, okColor := sanitizeHexColor(req.Color)
+			if !okColor {
+				respondError(w, http.StatusBadRequest, "Некорректный формат цвета статуса (ожидается HEX #RRGGBB)")
+				return
+			}
+			req.Color = cleanColor
+		}
 
 		s.mu.Lock()
 		if s.cfg != nil {
@@ -1489,6 +1654,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if newDataPath != oldDataPath {
+			if !isLoopbackRequest(r) {
+				respondError(w, http.StatusForbidden, "Изменение каталога базы данных доступно только с локального компьютера")
+				return
+			}
 			targetDir := config.EffectiveDataDir(newDataPath, s.cfgPath)
 			if err := storage.EnsureWritableDir(targetDir); err != nil {
 				respondError(w, http.StatusBadRequest, "Недопустимый каталог для хранения базы: "+err.Error())
@@ -1518,7 +1687,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			if nameChanged {
 				s.svc.SetBaseName(s.cfg.ActiveEffectiveBaseName())
 			}
-			_ = s.svc.Save(r.Context())
+			if err := s.svc.Save(r.Context()); err != nil {
+				respondError(w, http.StatusInternalServerError, "Ошибка сохранения данных календаря: "+err.Error())
+				return
+			}
 			if nameChanged {
 				s.svc.RemoveDataFiles(oldEffBaseName)
 				storage.RenameFamilyDataFiles(s.svc.DataDir(), oldDataFileName, s.cfg.DataFileName)
@@ -1526,7 +1698,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			s.lastDataMod = s.svc.DataFilesModTime()
 		}
 		if s.cfgPath != "" {
-			_ = config.Save(r.Context(), s.cfgPath, s.cfg)
+			if err := config.Save(r.Context(), s.cfgPath, s.cfg); err != nil {
+				respondError(w, http.StatusInternalServerError, "Ошибка сохранения конфигурации: "+err.Error())
+				return
+			}
 			if fi, err := os.Stat(s.cfgPath); err == nil {
 				s.lastCfgMod = fi.ModTime()
 			}
@@ -1817,7 +1992,10 @@ func (s *Server) handleSessionsBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.svc.EndUndoTx()
-		_ = s.saveService(context.Background())
+		if err := s.saveService(r.Context()); err != nil {
+			respondError(w, http.StatusInternalServerError, "Ошибка сохранения: "+err.Error())
+			return
+		}
 		respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "deleted_count": deleted})
 
 	case http.MethodPatch, http.MethodPost:
@@ -1926,7 +2104,11 @@ func (s *Server) handleSessionsBatch(w http.ResponseWriter, r *http.Request) {
 			}
 			patch.NoStats = &b
 		case "color", "цвет":
-			c := strings.TrimSpace(fmt.Sprintf("%v", req.Value))
+			c, okColor := sanitizeHexColor(fmt.Sprintf("%v", req.Value))
+			if !okColor {
+				respondError(w, http.StatusBadRequest, "Некорректный формат цвета (ожидается HEX #RRGGBB)")
+				return
+			}
 			patch.Color = &c
 		default:
 			respondError(w, http.StatusBadRequest, "Неизвестное поле для изменения: "+req.Field)
@@ -2090,23 +2272,34 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if len(sessions) == 0 {
 		sessions = s.svc.All()
 	}
+	svc := s.svc
 	s.mu.RUnlock()
 
 	if len(sessions) == 0 {
 		respondError(w, http.StatusBadRequest, "Нет записей для экспорта")
 		return
 	}
-	path, err := s.svc.ExportCSV(sessions)
+	if r.URL.Query().Get("download") == "true" {
+		var buf bytes.Buffer
+		if err := calendar.WriteCSV(&buf, sessions); err != nil {
+			respondError(w, http.StatusInternalServerError, "Ошибка экспорта CSV: "+err.Error())
+			return
+		}
+		filename := fmt.Sprintf("export_%s.csv", time.Now().Format("20060102_150405"))
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	path, err := svc.ExportCSV(sessions)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Ошибка экспорта CSV: "+err.Error())
 		return
 	}
-	csvBytes, _ := os.ReadFile(path)
-	if r.URL.Query().Get("download") == "true" {
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(path)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(csvBytes)
+	csvBytes, err := os.ReadFile(path)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "Ошибка чтения файла экспорта: "+err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{
@@ -2128,6 +2321,41 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"total_records": s.svc.Count(),
 		"lan_ips":       LocalLANIPs(),
 	})
+}
+
+func (s *Server) handleRepair(w http.ResponseWriter, r *http.Request) {
+	s.checkAutoReload(r.Context())
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.RLock()
+		issues := s.svc.Validate()
+		s.mu.RUnlock()
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":     true,
+			"count":  len(issues),
+			"issues": issues,
+		})
+	case http.MethodPost:
+		s.mu.Lock()
+		changed := s.svc.Repair()
+		var saveErr error
+		if changed > 0 {
+			saveErr = s.saveService(r.Context())
+		}
+		remaining := len(s.svc.Validate())
+		s.mu.Unlock()
+		if saveErr != nil {
+			respondError(w, http.StatusInternalServerError, "Ошибка сохранения после починки: "+saveErr.Error())
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":        true,
+			"fixed":     changed,
+			"remaining": remaining,
+		})
+	default:
+		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+	}
 }
 
 // --------------------------- Helper Functions ---------------------------
@@ -2153,8 +2381,15 @@ func parseDateWithRef(s string, ref time.Time) (time.Time, error) {
 	if t, err := time.Parse("2006-01-02", s); err == nil {
 		return t, nil
 	}
-	// Try parser.ParseDate
-	return parser.ParseDate(s, ref)
+	// Strictly reject impossible calendar dates (e.g. 31.02.2026 or 32.13.2026)
+	d, valid, err := calendar.CheckDateInput(s, ref)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !valid {
+		return time.Time{}, fmt.Errorf("некорректная дата: %s", s)
+	}
+	return d, nil
 }
 
 func parseCash(v interface{}) float64 {
@@ -2175,6 +2410,10 @@ func (s *Server) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+		return
+	}
+	if !isLoopbackRequest(r) {
+		respondError(w, http.StatusForbidden, "Управление системной службой доступно только с локального компьютера")
 		return
 	}
 	var req struct {
@@ -2272,9 +2511,10 @@ func (s *Server) handleLocaleTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	newCode = sanitizeFilenameToken(newCode, "custom")
 	filename := fmt.Sprintf("mycal_locale--%s.json", newCode)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

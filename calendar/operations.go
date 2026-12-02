@@ -418,6 +418,57 @@ func ComputeStatsWithFilter(sessions []models.Session, statsTypes, statsStatuses
 	return st
 }
 
+// sanitizeCSVCell neutralizes spreadsheet formula injection (DDE / Excel) for
+// free-text fields while leaving numeric fields like Cash untouched.
+func sanitizeCSVCell(key, val string) string {
+	if val == "" {
+		return val
+	}
+	switch key {
+	case FieldName, FieldType, FieldNotes, FieldStatus:
+		switch val[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + val
+		}
+	}
+	return val
+}
+
+// WriteCSV writes sessions in UTF-8 CSV format (with Excel-compatible BOM)
+// directly to dst without creating a file on disk.
+func WriteCSV(dst io.Writer, sessions []models.Session) error {
+	if len(sessions) == 0 {
+		return fmt.Errorf("нет записей для экспорта")
+	}
+	// Write UTF-8 BOM for Excel compatibility
+	if _, err := dst.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return err
+	}
+
+	w := csv.NewWriter(dst)
+	headers := make([]string, 0, len(SessionFields))
+	for _, fSpec := range SessionFields {
+		headers = append(headers, fSpec.CSVHeader)
+	}
+
+	rows := make([][]string, 0, len(sessions)+1)
+	rows = append(rows, headers)
+	for _, sess := range sessions {
+		row := make([]string, 0, len(SessionFields))
+		for _, fSpec := range SessionFields {
+			var cell string
+			if fSpec.Key == FieldDate {
+				cell = fSpec.Format(sess, "min")
+			} else {
+				cell = fSpec.GetRaw(sess)
+			}
+			row = append(row, sanitizeCSVCell(fSpec.Key, cell))
+		}
+		rows = append(rows, row)
+	}
+	return w.WriteAll(rows)
+}
+
 // ExportCSV writes sessions to a UTF-8 CSV file (with BOM) in the service data
 // directory using the unified SessionFields schema, and returns the file path.
 func (s *Service) ExportCSV(sessions []models.Session) (string, error) {
@@ -436,31 +487,7 @@ func (s *Service) ExportCSV(sessions []models.Session) (string, error) {
 	}
 	defer f.Close()
 
-	// Write UTF-8 BOM for Excel compatibility
-	if _, err := f.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
-		return "", err
-	}
-
-	w := csv.NewWriter(f)
-	headers := make([]string, 0, len(SessionFields))
-	for _, fSpec := range SessionFields {
-		headers = append(headers, fSpec.CSVHeader)
-	}
-
-	rows := [][]string{headers}
-	for _, sess := range sessions {
-		row := make([]string, 0, len(SessionFields))
-		for _, fSpec := range SessionFields {
-			if fSpec.Key == FieldDate {
-				row = append(row, fSpec.Format(sess, "min"))
-			} else {
-				row = append(row, fSpec.GetRaw(sess))
-			}
-		}
-		rows = append(rows, row)
-	}
-
-	if err := w.WriteAll(rows); err != nil {
+	if err := WriteCSV(f, sessions); err != nil {
 		return "", err
 	}
 	if err := f.Sync(); err != nil {

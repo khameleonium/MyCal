@@ -658,6 +658,7 @@ func TestConfigDataPathPreservationAndSwitching(t *testing.T) {
 
 	body = bytes.NewBufferString(fmt.Sprintf(`{"data_path": %q}`, newDir))
 	req = httptest.NewRequest(http.MethodPost, "/api/config", body)
+	req.RemoteAddr = "127.0.0.1:12345"
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1246,5 +1247,158 @@ func TestLastFilterAPI(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&res4)
 	if res4.LastFilter != nil {
 		t.Fatalf("expected last_filter to be nil after clear:true, got: %+v", res4.LastFilter)
+	}
+}
+
+func TestSecurityCORSAndLoopbackRestrictions(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Cross-origin POST from evil.com must be rejected with 403
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewBufferString(`{"date":"2026-12-03","time":"10:00","name":"Evil"}`))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", rec.Code)
+	}
+
+	// 2. Cross-origin GET must NOT return Access-Control-Allow-Origin: *
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+		t.Fatalf("expected empty Access-Control-Allow-Origin for cross-origin GET, got %q", acao)
+	}
+
+	// 3. Same-origin / localhost alias on same port is allowed
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://localhost:8080")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "http://localhost:8080" {
+		t.Fatalf("expected 200 with matching ACAO for localhost alias, got code=%d acao=%q", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 4. Non-loopback POST /api/service/action must be blocked with 403
+	req = httptest.NewRequest(http.MethodPost, "/api/service/action", bytes.NewBufferString(`{"action":"restart"}`))
+	req.RemoteAddr = "192.168.1.50:54321"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote /api/service/action, got %d", rec.Code)
+	}
+
+	// 5. Non-loopback data_path change must be blocked with 403
+	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(fmt.Sprintf(`{"data_path": %q}`, t.TempDir())))
+	req.RemoteAddr = "192.168.1.50:54321"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote data_path change, got %d", rec.Code)
+	}
+}
+
+func TestSecurityColorValidationLocaleAndInMemoryExport(t *testing.T) {
+	srv, _, dir := newTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Reject XSS payload in color on session create
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewBufferString(`{"date":"2026-12-03","time":"10:00","name":"=CMD|' /C calc'!A0","color":"<img src=x onerror=alert(1)>"}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid color payload, got %d", rec.Code)
+	}
+
+	// 2. Accept valid 3-digit/6-digit HEX and create session with formula-like name
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewBufferString(`{"date":"2026-12-03","time":"10:00","name":"=SUM(A1:A2)","color":"#f0A"}`))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid hex color, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var createRes struct {
+		FirstID string `json:"first_id"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&createRes)
+	created, ok := srv.svc.ByID(createRes.FirstID)
+	if !ok || created.Color != "#ff00aa" {
+		t.Fatalf("expected normalized color #ff00aa, got ok=%v color=%q", ok, created.Color)
+	}
+
+	// 3. Download CSV in memory: must not create orphaned export_*.csv files & must neutralize formula
+	req = httptest.NewRequest(http.MethodGet, "/api/export?download=true", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for CSV download, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "'=SUM(A1:A2)") {
+		t.Fatalf("expected formula cell neutralized with leading apostrophe, got:\n%s", rec.Body.String())
+	}
+	csvFiles, _ := filepath.Glob(filepath.Join(dir, "export_*.csv"))
+	if len(csvFiles) != 0 {
+		t.Fatalf("expected no orphaned export_*.csv files on download=true, found %v", csvFiles)
+	}
+
+	// 4. Sanitize locale template filename
+	req = httptest.NewRequest(http.MethodGet, "/api/locale/template?code=../evil%22%3Bx", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for locale template, got %d", rec.Code)
+	}
+	cd := rec.Header().Get("Content-Disposition")
+	if cd != `attachment; filename="mycal_locale--evilx.json"` {
+		t.Fatalf("unexpected sanitized Content-Disposition: %q", cd)
+	}
+}
+
+func TestRepairDataDoctorEndpoint(t *testing.T) {
+	srv, svc, _ := newTestServer(t)
+	handler := srv.Routes()
+
+	// Inject a session with negative duration
+	_ = svc.Add(models.Session{
+		ID:       "20261203150000",
+		Time:     "15:00",
+		Name:     "Битая запись",
+		Duration: -30,
+	})
+
+	// 1. GET /api/repair should report at least 1 issue
+	req := httptest.NewRequest(http.MethodGet, "/api/repair", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/repair: got %d", rec.Code)
+	}
+	var diag struct {
+		Count int `json:"count"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&diag)
+	if diag.Count == 0 {
+		t.Fatalf("expected Data Doctor to detect negative duration issue")
+	}
+
+	// 2. POST /api/repair should fix it
+	req = httptest.NewRequest(http.MethodPost, "/api/repair", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/repair: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var rep struct {
+		Fixed     int `json:"fixed"`
+		Remaining int `json:"remaining"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&rep)
+	if rep.Fixed == 0 || rep.Remaining != 0 {
+		t.Fatalf("expected fixed>0 and remaining=0, got %+v", rep)
 	}
 }

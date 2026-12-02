@@ -156,3 +156,39 @@ func TestFilterMenuInteractive_Flow(t *testing.T) {
 		t.Errorf("expected filterMenuInteractive to return true after showing result")
 	}
 }
+
+func TestParityCLIFilterProfilesAndShortcuts(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := calendar.NewService(context.Background(), dir, "mycal", models.SplitNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = svc.Add(models.Session{ID: "20261101100000", Time: "10:00", Name: "Бета", Type: "Спорт", Status: "Выполнено", Duration: 90, Cash: 500})
+	_ = svc.Add(models.Session{ID: "20261102110000", Time: "11:00", Name: "Альфа", Type: "Работа", Status: "Активно", Duration: 30, Cash: 0})
+	_ = svc.Save(context.Background())
+
+	cfg := config.DefaultConfig()
+	cfg.FilterProfiles = map[string]models.FilterProfile{
+		"СпортДолго": {
+			Name:   "СпортДолго",
+			Types:  []string{"Спорт"},
+			MinDur: 60,
+		},
+	}
+
+	// 1. RunCLI filter @СпортДолго + toggle NoStats with "#1" + Enter to exit
+	a := &App{
+		svc:     svc,
+		cfg:     cfg,
+		cfgPath: filepath.Join(dir, config.ConfigFile),
+		ctx:     context.Background(),
+		in:      bufio.NewReader(strings.NewReader(lines("#1", ""))),
+	}
+	if !a.RunCLI("filter", []string{"@СпортДолго"}) {
+		t.Fatalf("RunCLI filter @profile failed")
+	}
+	s, ok := svc.ByID("20261101100000")
+	if !ok || !s.NoStats {
+		t.Fatalf("expected #1 shortcut in detailLoop to toggle NoStats=true, got %+v", s)
+	}
+}

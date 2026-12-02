@@ -3871,3 +3871,82 @@ func TestModalSessionFormColorField(t *testing.T) {
 		t.Fatalf("expected updated session Color == '', got %q", updated.Color)
 	}
 }
+
+func TestParityNoStatsRangesProfilesAndSelectAll(t *testing.T) {
+	app := newTestApp(t)
+
+	// 1. ModalSessionForm NoStats toggle
+	m := NewModalSessionForm(nil, "14.11.2026")
+	m.name = "Без учёта из формы"
+	m.durStr = "90"
+	m.cashStr = "1500"
+	m.timeStr = "14:00"
+	m.fieldIdx = m.noStatsFieldIdx()
+	m.HandleKey(Key{Type: KeySpace}, app)
+	if !m.noStats {
+		t.Fatalf("expected noStats=true after Space on noStatsFieldIdx")
+	}
+	if !m.save(app) {
+		t.Fatalf("expected save to succeed")
+	}
+	all := app.svc.All()
+	last := all[len(all)-1]
+	if !last.NoStats {
+		t.Fatalf("expected saved session NoStats=true")
+	}
+
+	// 2. ModalFilter Tab 3 ranges (minDur=80, timeFrom=13:00)
+	app.periodMode = "all"
+	app.reloadSessions()
+	mf := NewModalFilter(app)
+	mf.HandleKey(Key{Type: KeyRune, Rune: '4'}, app) // Tab 3 (Ranges)
+	mf.cursorRange = 2                               // minDur
+	mf.HandleKey(Key{Type: KeyRune, Rune: '8'}, app)
+	mf.HandleKey(Key{Type: KeyRune, Rune: '0'}, app)
+	mf.cursorRange = 4 // timeFrom
+	for _, r := range "13:00" {
+		mf.HandleKey(Key{Type: KeyRune, Rune: r}, app)
+	}
+	mf.HandleKey(Key{Type: KeyEnter}, app)
+	if app.filterMinDur != 80 || app.filterTimeFrom != "13:00" {
+		t.Fatalf("expected minDur=80 timeFrom=13:00, got %d %q", app.filterMinDur, app.filterTimeFrom)
+	}
+	if app.cfg.LastFilter == nil || app.cfg.LastFilter.MinDur != 80 || app.cfg.LastFilter.TimeFrom != "13:00" {
+		t.Fatalf("expected LastFilter persisted with range fields, got %+v", app.cfg.LastFilter)
+	}
+
+	// 3. ModalFilterProfiles: save, reset, apply, delete
+	pm := NewModalFilterProfiles(app)
+	pm.HandleKey(Key{Type: KeyRune, Rune: 's'}, app)
+	for _, r := range "Длинные" {
+		pm.HandleKey(Key{Type: KeyRune, Rune: r}, app)
+	}
+	pm.HandleKey(Key{Type: KeyEnter}, app)
+	if _, ok := app.cfg.FilterProfiles["Длинные"]; !ok {
+		t.Fatalf("expected profile 'Длинные' saved in cfg.FilterProfiles")
+	}
+
+	app.clearAllFilters()
+	if app.filterMinDur != 0 {
+		t.Fatalf("expected cleared filterMinDur == 0")
+	}
+
+	pm2 := NewModalFilterProfiles(app)
+	pm2.HandleKey(Key{Type: KeyEnter}, app) // apply "Длинные"
+	if app.filterMinDur != 80 || app.filterTimeFrom != "13:00" {
+		t.Fatalf("expected profile restored minDur=80 timeFrom=13:00, got %d %q", app.filterMinDur, app.filterTimeFrom)
+	}
+
+	// 4. Shift+A select all in Feed
+	app.clearAllFilters()
+	app.periodMode = "all"
+	app.reloadSessions()
+	app.handleKey(Key{Type: KeyRune, Rune: 'A'})
+	if len(app.selectedIDs) != len(app.sessions) || len(app.selectedIDs) == 0 {
+		t.Fatalf("expected all %d sessions selected after Shift+A, got %d", len(app.sessions), len(app.selectedIDs))
+	}
+	app.handleKey(Key{Type: KeyRune, Rune: 'A'})
+	if len(app.selectedIDs) != 0 {
+		t.Fatalf("expected selection cleared after second Shift+A, got %d", len(app.selectedIDs))
+	}
+}

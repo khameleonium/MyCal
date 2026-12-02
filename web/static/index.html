@@ -380,9 +380,9 @@
         </div>
 
         <div id="statsUncountedBox" class="stats-uncounted-box" style="display: none;">
-          <a href="javascript:void(0)" class="stats-uncounted-link" onclick="toggleOnlyUncountedFilter()">
+          <button type="button" class="stats-uncounted-link" onclick="toggleOnlyUncountedFilter()">
             Не учтено записей: <span id="statsUncountedCount">0</span>
-          </a>
+          </button>
         </div>
 
         <div class="stats-breakdown-title">Время по типам:</div>
@@ -458,14 +458,15 @@
   </button>
   <button type="button" class="ctx-item" onclick="ctxChangeStatus()">
     <span>🏷️ Изменить статус...</span>
-    <span class="ctx-shortcut">v / s</span>
+    <span class="ctx-shortcut">v</span>
   </button>
   <button type="button" class="ctx-item" onclick="ctxToggleStats()">
     <span>📊 Учёт в статистике</span>
-    <span class="ctx-shortcut">u</span>
+    <span class="ctx-shortcut">u / #</span>
   </button>
   <button type="button" class="ctx-item" onclick="ctxChangeColor()">
     <span>🎨 Цвет подсветки...</span>
+    <span class="ctx-shortcut">C</span>
   </button>
   <button type="button" class="ctx-item" onclick="ctxDuplicate()">
     <span>📋 Дублировать запись</span>
@@ -1223,6 +1224,21 @@
         </select>
         <p class="settings-hint">Основной период выборки, отображаемый при запуске полноэкранного TUI</p>
       </div>
+
+      <!-- DATA DOCTOR / INTEGRITY CHECK -->
+      <div class="settings-highlight-card" style="margin-top: 12px; border-color: var(--border-dim);">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span class="form-label" style="margin-bottom: 0; color: var(--accent-cyan); font-weight: 700;">🩺 Проверка и починка данных (Data Doctor)</span>
+          <div style="display: flex; gap: 6px;">
+            <button type="button" class="btn btn-sm btn-secondary" onclick="runDataDoctorCheck()">Проверить</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="runDataDoctorRepair()">Починить</button>
+          </div>
+        </div>
+        <p class="settings-hint" style="margin-top: 6px;">
+          Проверяет битые или дублирующиеся ID, некорректное время и отрицательную длительность записей.
+        </p>
+        <div id="dataDoctorResult" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 6px;"></div>
+      </div>
       </div> <!-- /tabPanelGlobalSettings -->
 
       <!-- CALENDAR SETTINGS TAB PANEL -->
@@ -1584,6 +1600,26 @@
     </form>
   </div>
 </dialog>
+
+<!-- GENERIC CONFIRM MODAL -->
+<dialog id="modalConfirm" aria-labelledby="confirmModalTitle">
+  <div class="modal-card modal-sm">
+    <div class="modal-hdr">
+      <h3 id="confirmModalTitle">Подтверждение</h3>
+      <button type="button" class="btn-close" onclick="resolveConfirmModal(false)">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="confirmModalMessage" style="margin: 0; line-height: 1.45; white-space: pre-line;"></p>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" onclick="resolveConfirmModal(false)">Отмена</button>
+      <button type="button" class="btn btn-primary" id="confirmModalOkBtn" onclick="resolveConfirmModal(true)">Подтвердить</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- NON-BLOCKING TOAST NOTIFICATIONS -->
+<div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
 <!-- SCRIPTS -->
 <script src="app.js"></script>

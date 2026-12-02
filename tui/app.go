@@ -54,10 +54,17 @@ type App struct {
 	typeStatsFilters   map[string]bool
 	statusFilters      map[string]bool
 	statusStatsFilters map[string]bool
-	onlyUncounted      bool
-	filterCash         string // "all", "has_cash", "no_cash"
-	filterSeries       string // "all", "series_only", "single_only"
-	searchQuery        string
+	onlyUncounted       bool
+	filterCash          string // "all", "has_cash", "positive", "negative", "no_cash"
+	filterMinCash       string
+	filterMaxCash       string
+	filterMinDur        int
+	filterMaxDur        int
+	filterTimeFrom      string
+	filterTimeTo        string
+	filterSeries        string // "all", "series_only", "single_only"
+	searchQuery         string
+	activeFilterProfile string
 
 	allSessions []models.Session
 	sessions    []models.Session
@@ -226,8 +233,9 @@ func (a *App) Run(ctx context.Context) error {
 			tickCount++
 			needRender := false
 
-			// Check if file on disk was modified by an external process once per second (every 4th tick)
-			if tickCount%4 == 0 {
+			// Check if file on disk was modified by an external process once per second (every 4th tick).
+			// Skip reload while a modal is open so active edits / cursor positions are never disrupted mid-edit.
+			if tickCount%4 == 0 && a.activeModal == nil {
 				if a.svc != nil {
 					dataMod := a.svc.DataFilesModTime()
 					if !dataMod.IsZero() && dataMod.After(a.lastDataMod) {
@@ -523,6 +531,15 @@ func (a *App) getActiveFiltersCount() int {
 	if a.filterCash != "" && a.filterCash != "all" {
 		count++
 	}
+	if strings.TrimSpace(a.filterMinCash) != "" || strings.TrimSpace(a.filterMaxCash) != "" {
+		count++
+	}
+	if a.filterMinDur > 0 || a.filterMaxDur > 0 {
+		count++
+	}
+	if strings.TrimSpace(a.filterTimeFrom) != "" || strings.TrimSpace(a.filterTimeTo) != "" {
+		count++
+	}
 	if a.filterSeries != "" && a.filterSeries != "all" {
 		count++
 	}
@@ -543,19 +560,40 @@ func (a *App) clearAllFilters() {
 	a.statusStatsFilters = nil
 	a.onlyUncounted = false
 	a.filterCash = "all"
+	a.filterMinCash = ""
+	a.filterMaxCash = ""
+	a.filterMinDur = 0
+	a.filterMaxDur = 0
+	a.filterTimeFrom = ""
+	a.filterTimeTo = ""
 	a.filterSeries = "all"
 	a.searchQuery = ""
+	a.activeFilterProfile = ""
 	a.reloadSessions()
 	a.persistFilterState()
 }
 
 func (a *App) currentFilterProfile() *models.FilterProfile {
+	periodVal := a.periodMode
+	if a.periodMode == "custom" && !a.startDate.IsZero() && !a.endDate.IsZero() {
+		periodVal = fmt.Sprintf("custom:%s:%s", a.startDate.Format("2006-01-02"), a.endDate.Format("2006-01-02"))
+	} else if a.periodMode == "day" && a.calYear > 0 && a.calMonth > 0 && a.calDay > 0 {
+		periodVal = fmt.Sprintf("day:%04d-%02d-%02d", a.calYear, a.calMonth, a.calDay)
+	}
+
 	p := &models.FilterProfile{
+		Name:          a.activeFilterProfile,
 		CashMode:      a.filterCash,
+		MinCash:       strings.TrimSpace(a.filterMinCash),
+		MaxCash:       strings.TrimSpace(a.filterMaxCash),
 		Series:        a.filterSeries,
+		MinDur:        a.filterMinDur,
+		MaxDur:        a.filterMaxDur,
+		TimeFrom:      strings.TrimSpace(a.filterTimeFrom),
+		TimeTo:        strings.TrimSpace(a.filterTimeTo),
 		OnlyUncounted: a.onlyUncounted,
 		SearchQuery:   a.searchQuery,
-		Period:        a.periodMode,
+		Period:        periodVal,
 	}
 
 	if a.typeFilters == nil {
@@ -626,11 +664,6 @@ func (a *App) currentFilterProfile() *models.FilterProfile {
 		}
 	}
 
-	if a.periodMode == "custom" && !a.startDate.IsZero() && !a.endDate.IsZero() {
-		p.TimeFrom = a.startDate.Format("2006-01-02")
-		p.TimeTo = a.endDate.Format("2006-01-02")
-	}
-
 	return p
 }
 
@@ -646,7 +679,14 @@ func (a *App) restoreLastFilter() {
 	if a == nil || a.cfg == nil || a.cfg.LastFilter == nil {
 		return
 	}
-	lf := a.cfg.LastFilter
+	a.applyFilterProfile(a.cfg.LastFilter)
+}
+
+func (a *App) applyFilterProfile(lf *models.FilterProfile) {
+	if lf == nil {
+		return
+	}
+	a.activeFilterProfile = lf.Name
 
 	// 1. Types
 	if len(lf.Types) > 0 {
@@ -716,42 +756,84 @@ func (a *App) restoreLastFilter() {
 		}
 	}
 
-	// 5. Cash
+	// 5. Cash & Cash Range
 	if lf.CashMode != "" {
 		a.filterCash = lf.CashMode
+	} else {
+		a.filterCash = "all"
 	}
+	a.filterMinCash = strings.TrimSpace(lf.MinCash)
+	a.filterMaxCash = strings.TrimSpace(lf.MaxCash)
 
 	// 6. Series
 	if lf.Series != "" {
 		a.filterSeries = lf.Series
+	} else {
+		a.filterSeries = "all"
 	}
 
-	// 7. Only uncounted
+	// 7. Duration & Time-of-day ranges
+	a.filterMinDur = lf.MinDur
+	a.filterMaxDur = lf.MaxDur
+	if len(lf.TimeFrom) <= 5 {
+		a.filterTimeFrom = strings.TrimSpace(lf.TimeFrom)
+	} else {
+		a.filterTimeFrom = ""
+	}
+	if len(lf.TimeTo) <= 5 {
+		a.filterTimeTo = strings.TrimSpace(lf.TimeTo)
+	} else {
+		a.filterTimeTo = ""
+	}
+
+	// 8. Only uncounted
 	a.onlyUncounted = lf.OnlyUncounted
 
-	// 8. Search query
+	// 9. Search query
 	a.searchQuery = lf.SearchQuery
 
-	// 9. Period
+	// 10. Period
 	if lf.Period != "" {
-		a.periodMode = lf.Period
-		switch lf.Period {
-		case "all":
+		switch {
+		case lf.Period == "all":
+			a.periodMode = "all"
 			a.sidebarIdx = 0
-		case "day", "today":
+		case lf.Period == "day" || lf.Period == "today":
+			a.periodMode = lf.Period
 			a.sidebarIdx = 1
-		case "week":
+		case strings.HasPrefix(lf.Period, "day:"):
+			a.periodMode = "day"
+			a.sidebarIdx = 1
+			if t, err := time.Parse("2006-01-02", strings.TrimPrefix(lf.Period, "day:")); err == nil {
+				a.calYear, a.calMonth, a.calDay = t.Year(), int(t.Month()), t.Day()
+			}
+		case lf.Period == "week":
+			a.periodMode = "week"
 			a.sidebarIdx = 2
-		case "month":
+		case lf.Period == "month":
+			a.periodMode = "month"
 			a.sidebarIdx = 3
-		case "custom":
+		case strings.HasPrefix(lf.Period, "custom:"):
+			parts := strings.Split(strings.TrimPrefix(lf.Period, "custom:"), ":")
+			if len(parts) == 2 {
+				t1, err1 := time.Parse("2006-01-02", parts[0])
+				t2, err2 := time.Parse("2006-01-02", parts[1])
+				if err1 == nil && err2 == nil {
+					a.periodMode = "custom"
+					a.sidebarIdx = 4
+					a.startDate = t1
+					a.endDate = t2
+				}
+			}
+		case lf.Period == "custom":
+			a.periodMode = "custom"
 			a.sidebarIdx = 4
-			if lf.TimeFrom != "" {
+			if len(lf.TimeFrom) == 10 {
 				if t, err := time.Parse("2006-01-02", lf.TimeFrom); err == nil {
 					a.startDate = t
 				}
 			}
-			if lf.TimeTo != "" {
+			if len(lf.TimeTo) == 10 {
 				if t, err := time.Parse("2006-01-02", lf.TimeTo); err == nil {
 					a.endDate = t
 				}
@@ -891,6 +973,24 @@ func (a *App) reloadSessions() {
 	if a.filterCash != "" && a.filterCash != "all" {
 		fc.CashMode = a.filterCash
 	}
+	if strings.TrimSpace(a.filterMinCash) != "" {
+		if v, err := calendar.ParseCash(a.filterMinCash); err == nil {
+			fc.MinCash = &v
+		}
+	}
+	if strings.TrimSpace(a.filterMaxCash) != "" {
+		if v, err := calendar.ParseCash(a.filterMaxCash); err == nil {
+			fc.MaxCash = &v
+		}
+	}
+	if a.filterMinDur > 0 {
+		fc.MinDuration = a.filterMinDur
+	}
+	if a.filterMaxDur > 0 {
+		fc.MaxDuration = a.filterMaxDur
+	}
+	fc.TimeFrom = strings.TrimSpace(a.filterTimeFrom)
+	fc.TimeTo = strings.TrimSpace(a.filterTimeTo)
 	switch a.filterSeries {
 	case "series_only":
 		fc.SeriesMode = calendar.SeriesModeSeries
@@ -967,7 +1067,11 @@ func (a *App) handleKey(k Key) bool {
 		a.activeModal = NewModalYearCalendar(a.calYear, a.calMonth, a.calDay, a.allSessions)
 		return false
 
-	case k.Matches('p', 'з') || k.Matches('P', 'З'):
+	case k.Type == KeyRune && (k.Rune == 'P' || k.Rune == 'З'):
+		a.activeModal = NewModalFilterProfiles(a)
+		return false
+
+	case k.Matches('p', 'з'):
 		curDate := time.Date(a.calYear, time.Month(a.calMonth), a.calDay, 0, 0, 0, 0, time.Local)
 		initFrom := curDate.Format("02.01.2006")
 		initTo := curDate.Format("02.01.2006")
@@ -1248,6 +1352,22 @@ func (a *App) handleKey(k Key) bool {
 			}
 			if !found {
 				a.sidebarIdx = catStart
+			}
+		}
+		return false
+
+	case k.Type == KeyRune && (k.Rune == 'A' || k.Rune == 'Ф'):
+		// Toggle select all visible sessions in Feed (for batch delete/edit/move)
+		if len(a.sessions) > 0 {
+			if len(a.selectedIDs) == len(a.sessions) {
+				a.selectedIDs = make(map[string]bool)
+				a.setStatusMsg("Выделение снято")
+			} else {
+				a.selectedIDs = make(map[string]bool, len(a.sessions))
+				for _, s := range a.sessions {
+					a.selectedIDs[s.ID] = true
+				}
+				a.setStatusMsg(fmt.Sprintf("Выбрано записей в периоде: %d ([d] Удалить, [m] Перенести, [C] Цвет)", len(a.selectedIDs)))
 			}
 		}
 		return false
