@@ -333,34 +333,6 @@ func (a *App) existingTypes(sessions []models.Session) []string {
 	return out
 }
 
-// existingStatuses returns only the statuses that are actually used in the given sessions.
-func (a *App) existingStatuses(sessions []models.Session) []string {
-	seen := map[string]bool{}
-	var out []string
-	hasEmpty := false
-
-	for _, s := range sessions {
-		st := strings.TrimSpace(s.Status)
-		if st == "" {
-			hasEmpty = true
-			continue
-		}
-		if !seen[strings.ToLower(st)] {
-			seen[strings.ToLower(st)] = true
-			out = append(out, st)
-		}
-	}
-
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i]) < strings.ToLower(out[j])
-	})
-
-	if hasEmpty {
-		out = append(out, calendar.EmptyStatusAltLabel)
-	}
-	return out
-}
-
 // formatTypesLabel appends a compact summary of selected types to the base label.
 func formatTypesLabel(baseLabel string, types []string) string {
 	if len(types) == 0 {

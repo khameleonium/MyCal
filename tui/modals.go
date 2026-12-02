@@ -1557,22 +1557,22 @@ func NewModalSessionForm(sess *models.Session, initialDate string) *ModalSession
 			dateStr = fmt.Sprintf("%02d.%02d.%04d", parsed.Day(), parsed.Month(), parsed.Year())
 		}
 		return &ModalSessionForm{
-			isEdit:      true,
-			targetID:    sess.ID,
-			dateStr:     dateStr,
-			timeStr:     sess.Time,
-			name:        sess.Name,
-			typeStr:     sess.Type,
-			durStr:      strconv.Itoa(sess.Duration),
-			cashStr:     strconv.FormatFloat(sess.Cash, 'f', -1, 64),
-			status:      calendar.FormatStatusDisplay(sess.Status),
-			notes:       sess.Notes,
-			noStats:     sess.NoStats,
-			color:       sess.Color,
-			repeatStr:   "none",
-			isSeries:    sess.IsRepeat(),
-			seriesID:    sess.SeriesID,
-			seriesScope: calendar.SeriesScopeSingle,
+			isEdit:       true,
+			targetID:     sess.ID,
+			dateStr:      dateStr,
+			timeStr:      sess.Time,
+			name:         sess.Name,
+			typeStr:      sess.Type,
+			durStr:       strconv.Itoa(sess.Duration),
+			cashStr:      strconv.FormatFloat(sess.Cash, 'f', -1, 64),
+			status:       calendar.FormatStatusDisplay(sess.Status),
+			notes:        sess.Notes,
+			noStats:      sess.NoStats,
+			color:        sess.Color,
+			repeatStr:    "none",
+			isSeries:     sess.IsRepeat(),
+			seriesID:     sess.SeriesID,
+			seriesScope:  calendar.SeriesScopeSingle,
 			fieldIdx:     2, // focus name by default
 			lastFieldIdx: 2,
 			cursorPos:    len([]rune(sess.Name)),
@@ -2510,33 +2510,6 @@ func (m *ModalSessionForm) cycleStatus(app *App) {
 	}
 	if len(order) > 0 {
 		m.status = order[0]
-	}
-}
-
-func (m *ModalSessionForm) backspace() {
-	delLast := func(s *string) {
-		if len(*s) > 0 {
-			runes := []rune(*s)
-			*s = string(runes[:len(runes)-1])
-		}
-	}
-	switch m.fieldIdx {
-	case 0:
-		delLast(&m.dateStr)
-	case 1:
-		delLast(&m.timeStr)
-	case 2:
-		delLast(&m.name)
-	case 3:
-		delLast(&m.typeStr)
-	case 4:
-		delLast(&m.durStr)
-	case 5:
-		delLast(&m.cashStr)
-	case 6:
-		delLast(&m.status)
-	case 7:
-		delLast(&m.notes)
 	}
 }
 
@@ -5640,9 +5613,7 @@ func NewModalCalendarSettings(app *App) *ModalCalendarSettings {
 	// Type
 	m.typeOptions = []string{"наследуется"}
 	types := app.getAvailableTypes()
-	for _, t := range types {
-		m.typeOptions = append(m.typeOptions, t)
-	}
+	m.typeOptions = append(m.typeOptions, types...)
 	m.typeIdx = 0
 	if settings != nil && settings.DefaultType != nil {
 		for i, o := range m.typeOptions {

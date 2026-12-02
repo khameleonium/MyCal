@@ -8,6 +8,7 @@ mycal-*
 
 # Runtime data / calendar files (personal)
 *.json
+!locale/locales/*.json
 *.bak
 *.tmp
 *.corrupt-*

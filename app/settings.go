@@ -652,7 +652,7 @@ func (a *App) calendarSettingsMenu() {
 		fmt.Println()
 		fmt.Println(color.Yellow(fmt.Sprintf("%s Настройки календаря [%s] %s", hdrSep, a.cfg.ActiveCalendarDisplayName(), hdrSep)))
 
-		visDisplay := eff.VisibleFields
+		var visDisplay string
 		if settings != nil && settings.VisibleFields != nil {
 			visDisplay = *settings.VisibleFields + " (переопределено)"
 		} else {
@@ -661,7 +661,7 @@ func (a *App) calendarSettingsMenu() {
 		fmt.Printf(" 1. Отображаемые поля           [%s]\n", visDisplay)
 		a.hint("Какие поля показывать и спрашивать при добавлении (через ';')")
 
-		durDisplay := fmt.Sprintf("%d мин", eff.DefaultDuration)
+		var durDisplay string
 		if settings != nil && settings.DefaultDuration != nil {
 			durDisplay = fmt.Sprintf("%d мин (переопределено)", *settings.DefaultDuration)
 		} else {
@@ -669,7 +669,7 @@ func (a *App) calendarSettingsMenu() {
 		}
 		fmt.Printf(" 2. Продолж. по умолчанию       [%s]\n", durDisplay)
 
-		typDisplay := eff.DefaultType
+		var typDisplay string
 		if settings != nil && settings.DefaultType != nil {
 			typDisplay = fmt.Sprintf("%s (переопределено)", *settings.DefaultType)
 		} else {

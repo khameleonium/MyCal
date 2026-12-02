@@ -92,32 +92,32 @@ type CalendarInfo struct {
 
 // Config mirrors config_mycal.json.
 type Config struct {
-	DefaultDuration  int                 `json:"default_duration"`
-	DefaultType      string              `json:"default_type"`
-	DataPath         string              `json:"data_path"`
-	SplitMode        string              `json:"split_mode"`
-	DataFileName     string              `json:"data_file_name"`
-	DateCheckMode    string              `json:"date_check_mode"`
-	UseSystemDate    bool                `json:"use_system_date"`
-	CustomDate       string              `json:"custom_date"`
-	CustomStatuses   []string            `json:"custom_statuses"`
-	CustomNames      []string            `json:"custom_names"`
-	CustomTypes      []string            `json:"custom_types,omitempty"`
-	ExcludedTypes    []string            `json:"excluded_types,omitempty"`
-	ExcludedStatuses []string            `json:"excluded_statuses,omitempty"`
-	SilentAddNames   bool                `json:"silent_add_names"`
-	AskOnConflict    bool                `json:"ask_on_conflict"`
-	ShowHints        bool                `json:"show_hints"`
-	DefaultMode      string              `json:"default_mode"`
-	WebPort          int                 `json:"web_port"`
-	WebLAN           bool                `json:"web_lan"`
-	SortField        string              `json:"sort_field"`
-	SortAsc          bool                `json:"sort_asc"`
-	DurationUnit     string              `json:"duration_unit"`
-	TUIDefaultPeriod string              `json:"tui_default_period"`
-	ActiveCalendar   string              `json:"active_calendar"`
-	CalendarSplits   map[string]string   `json:"calendar_splits"`
-	SettingModes     map[string][]string `json:"setting_modes"`
+	DefaultDuration  int                      `json:"default_duration"`
+	DefaultType      string                   `json:"default_type"`
+	DataPath         string                   `json:"data_path"`
+	SplitMode        string                   `json:"split_mode"`
+	DataFileName     string                   `json:"data_file_name"`
+	DateCheckMode    string                   `json:"date_check_mode"`
+	UseSystemDate    bool                     `json:"use_system_date"`
+	CustomDate       string                   `json:"custom_date"`
+	CustomStatuses   []string                 `json:"custom_statuses"`
+	CustomNames      []string                 `json:"custom_names"`
+	CustomTypes      []string                 `json:"custom_types,omitempty"`
+	ExcludedTypes    []string                 `json:"excluded_types,omitempty"`
+	ExcludedStatuses []string                 `json:"excluded_statuses,omitempty"`
+	SilentAddNames   bool                     `json:"silent_add_names"`
+	AskOnConflict    bool                     `json:"ask_on_conflict"`
+	ShowHints        bool                     `json:"show_hints"`
+	DefaultMode      string                   `json:"default_mode"`
+	WebPort          int                      `json:"web_port"`
+	WebLAN           bool                     `json:"web_lan"`
+	SortField        string                   `json:"sort_field"`
+	SortAsc          bool                     `json:"sort_asc"`
+	DurationUnit     string                   `json:"duration_unit"`
+	TUIDefaultPeriod string                   `json:"tui_default_period"`
+	ActiveCalendar   string                   `json:"active_calendar"`
+	CalendarSplits   map[string]string        `json:"calendar_splits"`
+	SettingModes     map[string][]string      `json:"setting_modes"`
 	StatusColors     map[string]string        `json:"status_colors,omitempty"`
 	FilterProfiles   map[string]FilterProfile `json:"filter_profiles,omitempty"`
 	LastFilter       *FilterProfile           `json:"last_filter,omitempty"`
@@ -533,20 +533,20 @@ func (c *Config) Normalize() {
 // and default session attributes stored directly in the calendar data file.
 // Any non-nil / non-empty field overrides the corresponding global Config setting.
 type CalendarSettings struct {
-	VisibleFields    *string  `json:"visible_fields,omitempty"`
-	DefaultDuration  *int     `json:"default_duration,omitempty"`
-	DurationUnit     *string  `json:"duration_unit,omitempty"`
-	DefaultType      *string  `json:"default_type,omitempty"`
+	VisibleFields    *string           `json:"visible_fields,omitempty"`
+	DefaultDuration  *int              `json:"default_duration,omitempty"`
+	DurationUnit     *string           `json:"duration_unit,omitempty"`
+	DefaultType      *string           `json:"default_type,omitempty"`
 	CustomStatuses   []string          `json:"custom_statuses,omitempty"`
 	StatusColors     map[string]string `json:"status_colors,omitempty"`
 	CustomTypes      []string          `json:"custom_types,omitempty"`
-	Theme            *string  `json:"theme,omitempty"`
-	SortField        *string  `json:"sort_field,omitempty"`
-	SortAsc          *bool    `json:"sort_asc,omitempty"`
-	TUIDefaultPeriod *string  `json:"tui_default_period,omitempty"`
-	DateCheckMode    *string  `json:"date_check_mode,omitempty"`
-	AskOnConflict    *bool    `json:"ask_on_conflict,omitempty"`
-	SilentAddNames   *bool    `json:"silent_add_names,omitempty"`
+	Theme            *string           `json:"theme,omitempty"`
+	SortField        *string           `json:"sort_field,omitempty"`
+	SortAsc          *bool             `json:"sort_asc,omitempty"`
+	TUIDefaultPeriod *string           `json:"tui_default_period,omitempty"`
+	DateCheckMode    *string           `json:"date_check_mode,omitempty"`
+	AskOnConflict    *bool             `json:"ask_on_conflict,omitempty"`
+	SilentAddNames   *bool             `json:"silent_add_names,omitempty"`
 }
 
 // Clone returns a deep copy of CalendarSettings.

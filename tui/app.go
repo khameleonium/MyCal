@@ -43,17 +43,17 @@ type App struct {
 
 	activeTab int // TabFeed, TabCalendar, TabInspector, TabStats (for compact mode)
 
-	focusPanel     int // PanelCalendar, PanelSidebar, PanelFeed, PanelInspector, PanelStats
-	lastLeftPanel  int // PanelCalendar or PanelSidebar (for natural Left arrow restore)
-	lastRightPanel int // PanelInspector or PanelStats (for natural Right arrow restore)
-	statsScroll    int
-	periodMode    string
-	startDate     time.Time
-	endDate       time.Time
-	typeFilters        map[string]bool
-	typeStatsFilters   map[string]bool
-	statusFilters      map[string]bool
-	statusStatsFilters map[string]bool
+	focusPanel          int // PanelCalendar, PanelSidebar, PanelFeed, PanelInspector, PanelStats
+	lastLeftPanel       int // PanelCalendar or PanelSidebar (for natural Left arrow restore)
+	lastRightPanel      int // PanelInspector or PanelStats (for natural Right arrow restore)
+	statsScroll         int
+	periodMode          string
+	startDate           time.Time
+	endDate             time.Time
+	typeFilters         map[string]bool
+	typeStatsFilters    map[string]bool
+	statusFilters       map[string]bool
+	statusStatsFilters  map[string]bool
 	onlyUncounted       bool
 	filterCash          string // "all", "has_cash", "positive", "negative", "no_cash"
 	filterMinCash       string
@@ -151,33 +151,33 @@ func NewApp(svc *calendar.Service, cfg *models.Config, cfgPath, version string) 
 	}
 
 	app := &App{
-		svc:           svc,
-		cfg:           cfg,
-		cfgPath:       cfgPath,
-		version:       version,
-		ctx:           context.Background(),
-		focusPanel:     PanelFeed,
-		lastLeftPanel:  PanelCalendar,
-		lastRightPanel: PanelInspector,
-		statsScroll:    0,
-		periodMode:     initialPeriod,
-		selectedIDs:   make(map[string]bool),
+		svc:                svc,
+		cfg:                cfg,
+		cfgPath:            cfgPath,
+		version:            version,
+		ctx:                context.Background(),
+		focusPanel:         PanelFeed,
+		lastLeftPanel:      PanelCalendar,
+		lastRightPanel:     PanelInspector,
+		statsScroll:        0,
+		periodMode:         initialPeriod,
+		selectedIDs:        make(map[string]bool),
 		typeFilters:        nil,
 		typeStatsFilters:   nil,
 		statusFilters:      nil,
 		statusStatsFilters: nil,
 		onlyUncounted:      false,
-		filterCash:    "all",
-		filterSeries:  "all",
-		calYear:       now.Year(),
-		calMonth:      int(now.Month()),
-		calDay:        now.Day(),
-		sidebarIdx:    initialSidebarIdx,
-		activeTab:     TabFeed,
-		lastDataMod:   dataMod,
-		lastCfgMod:    cfgMod,
-		sortField:     sortField,
-		sortAsc:       sortAsc,
+		filterCash:         "all",
+		filterSeries:       "all",
+		calYear:            now.Year(),
+		calMonth:           int(now.Month()),
+		calDay:             now.Day(),
+		sidebarIdx:         initialSidebarIdx,
+		activeTab:          TabFeed,
+		lastDataMod:        dataMod,
+		lastCfgMod:         cfgMod,
+		sortField:          sortField,
+		sortAsc:            sortAsc,
 	}
 	app.restoreLastFilter()
 	app.reloadSessions()

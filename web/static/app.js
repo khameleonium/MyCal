@@ -41,6 +41,9 @@ const state = {
   mobileTab: "feed",
   statusPopupTargetId: null,
   contextTargetId: null,
+  lastContextMenuPoint: null,
+  colorPickerTargetIds: null,
+  colorPickerIsBatch: false,
 
   // Pagination state
   pageSize: localStorage.getItem("mycal_page_size") || "all", // 10, 25, 50, 100, or "all"
@@ -1871,9 +1874,13 @@ function updateStatusSelect(selectedVal) {
 }
 
 let pendingStatusCreationContext = null; // "form" or "popup"
+let pendingStatusCreationTarget = null;  // { isBatch: boolean, targetId: string|null }
 
 function openCreateStatusModal(context) {
   pendingStatusCreationContext = context || "popup";
+  if (pendingStatusCreationContext !== "popup") {
+    pendingStatusCreationTarget = null;
+  }
   const nameInp = document.getElementById("createStatusNameInput");
   if (nameInp) nameInp.value = "";
   selectCreateStatusColor("#06b6d4");
@@ -1922,7 +1929,10 @@ async function submitCreateStatusModal(e) {
     renderStatusesFilter();
     renderSettingsManageLists();
 
-    if (pendingStatusCreationContext === "popup") {
+    if (pendingStatusCreationContext === "popup" && pendingStatusCreationTarget) {
+      state.isBatchStatusPicker = pendingStatusCreationTarget.isBatch;
+      state.statusPopupTargetId = pendingStatusCreationTarget.targetId;
+      pendingStatusCreationTarget = null;
       await selectNewStatus(name);
     }
   } catch (err) {
@@ -2378,9 +2388,8 @@ async function toggleSessionNoStats(id) {
 }
 
 function openSessionColorPicker(id) {
-  state.selectedBatchIds.clear();
-  state.selectedBatchIds.add(id);
-  openBatchColorPicker();
+  if (!id) return;
+  openColorPickerModalForIds([id], false);
 }
 
 function ctxToggleStats() {
@@ -2423,19 +2432,55 @@ function onRowDblClick(id) {
   editFocusedSession();
 }
 
+function positionFloatingPopover(el, anchor, displayMode = "block") {
+  if (!el) return;
+  el.style.display = displayMode;
+  const width = el.offsetWidth || 190;
+  const height = el.offsetHeight || 220;
+  const margin = 10;
+
+  let rawLeft = margin;
+  let rawTop = margin;
+  let flipTop = null;
+
+  if (anchor && typeof anchor.left === "number" && typeof anchor.bottom === "number") {
+    // DOMRect (viewport coordinates)
+    rawLeft = anchor.left + window.scrollX;
+    rawTop = anchor.bottom + window.scrollY + 6;
+    flipTop = anchor.top + window.scrollY - height - 6;
+  } else if (anchor && typeof anchor.x === "number" && typeof anchor.y === "number") {
+    // Point (page coordinates)
+    rawLeft = anchor.x;
+    rawTop = anchor.y;
+    flipTop = anchor.y - height;
+  }
+
+  const minLeft = window.scrollX + margin;
+  const maxLeft = Math.max(minLeft, window.scrollX + window.innerWidth - width - margin);
+  const left = Math.max(minLeft, Math.min(rawLeft, maxLeft));
+
+  const minTop = window.scrollY + margin;
+  const maxTop = Math.max(minTop, window.scrollY + window.innerHeight - height - margin);
+  let top = rawTop;
+  if (top > maxTop && flipTop !== null && flipTop >= minTop) {
+    top = flipTop;
+  }
+  top = Math.max(minTop, Math.min(top, maxTop));
+
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
 function onRowContextMenu(e, id) {
   e.preventDefault();
   e.stopPropagation();
+  hideStatusPopup();
   setFocusedSession(id);
   state.contextTargetId = id;
+  state.lastContextMenuPoint = { x: e.pageX, y: e.pageY };
 
   const menu = document.getElementById("rowContextMenu");
-  menu.style.display = "flex";
-  const menuWidth = menu.offsetWidth || 190;
-  const maxLeft = Math.max(8, window.innerWidth - menuWidth - 12);
-  const left = Math.max(8, Math.min(e.pageX, maxLeft));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${e.pageY}px`;
+  positionFloatingPopover(menu, { x: e.pageX, y: e.pageY }, "flex");
 }
 
 // ----------------- QUICK STATUS PICKER -----------------
@@ -2492,27 +2537,34 @@ function renderStatusPickerPopup() {
   listEl.innerHTML = html;
 }
 
-function onStatusPillClick(e, id) {
-  e.preventDefault();
-  e.stopPropagation();
-
+function openStatusPickerForSession(id, anchorEl, fallbackPoint) {
+  if (!id) return;
+  hideContextMenu();
+  state.isBatchStatusPicker = false;
   state.statusPopupTargetId = id;
-  const pillEl = e.currentTarget;
-  const rect = pillEl.getBoundingClientRect();
-  const popup = document.getElementById("statusPickerPopup");
 
+  const popup = document.getElementById("statusPickerPopup");
+  if (!popup) return;
   renderStatusPickerPopup();
 
-  popup.style.display = "block";
-  const popupWidth = popup.offsetWidth || 180;
-  const maxLeft = Math.max(8, window.innerWidth - popupWidth - 12);
-  const left = Math.max(8, Math.min(rect.left + window.scrollX, maxLeft));
-  popup.style.left = `${left}px`;
-  popup.style.top = `${rect.bottom + window.scrollY + 6}px`;
+  let anchor = fallbackPoint || { x: window.scrollX + 120, y: window.scrollY + 120 };
+  if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+    const rect = anchorEl.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      anchor = rect;
+    }
+  }
+  positionFloatingPopover(popup, anchor, "block");
 
   // Focus popup to enable Esc key handling
   popup.setAttribute("tabindex", "-1");
   popup.focus();
+}
+
+function onStatusPillClick(e, id) {
+  e.preventDefault();
+  e.stopPropagation();
+  openStatusPickerForSession(id, e.currentTarget, { x: e.pageX, y: e.pageY });
 }
 
 async function selectNewStatus(newStatus) {
@@ -2549,7 +2601,7 @@ async function selectNewStatus(newStatus) {
       body: JSON.stringify({ status: newStatus }),
     });
 
-    // Update in local state
+    // Update in local state immediately for snappy UX, then sync full view/stats
     const s = state.sessions.find(x => x.id === id);
     if (s) {
       s.status = newStatus;
@@ -2558,6 +2610,7 @@ async function selectNewStatus(newStatus) {
     if (state.focusedId === id) {
       renderInspector(s);
     }
+    await refreshData();
   } catch (err) {
     showToast("Не удалось изменить статус: " + err.message, "error");
   }
@@ -2568,6 +2621,7 @@ async function promptCustomStatus() {
   const id = state.statusPopupTargetId;
   hideStatusPopup();
   if (!isBatch && !id) return;
+  pendingStatusCreationTarget = { isBatch, targetId: id };
   openCreateStatusModal("popup");
 }
 
@@ -2691,15 +2745,19 @@ function ctxEdit() {
   editFocusedSession();
 }
 
-function ctxChangeStatus() {
+function ctxChangeStatus(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
   const id = state.contextTargetId || state.focusedId;
+  const fallbackPt = state.lastContextMenuPoint;
   hideContextMenu();
   if (!id) return;
   const row = document.querySelector(`.session-row[data-id="${id}"]`);
   const pill = row ? row.querySelector(".status-pill") : null;
-  if (pill) {
-    pill.click();
-  }
+  const anchorEl = (pill && pill.offsetParent !== null) ? pill : row;
+  openStatusPickerForSession(id, anchorEl, fallbackPt);
 }
 
 function ctxDuplicate() {
@@ -4383,6 +4441,7 @@ function openBatchStatusPicker(e) {
   e.stopPropagation();
   if (state.selectedBatchIds.size === 0) return;
 
+  hideContextMenu();
   state.isBatchStatusPicker = true;
   state.statusPopupTargetId = null;
 
@@ -4391,32 +4450,22 @@ function openBatchStatusPicker(e) {
   const popup = document.getElementById("statusPickerPopup");
 
   renderStatusPickerPopup();
-
-  popup.style.display = "block";
-  popup.style.left = `${Math.min(rect.left + window.scrollX, window.innerWidth - 220)}px`;
-  popup.style.top = `${rect.bottom + window.scrollY + 6}px`;
+  positionFloatingPopover(popup, rect, "block");
 
   popup.setAttribute("tabindex", "-1");
   popup.focus();
 }
 
-function openBatchColorPicker(e) {
-  if (e) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
-  const count = state.selectedBatchIds.size;
-  if (count === 0 && state.focusedId) {
-    state.selectedBatchIds.add(state.focusedId);
-  }
-  if (state.selectedBatchIds.size === 0) return;
+function openColorPickerModalForIds(ids, isBatch) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  state.colorPickerTargetIds = ids;
+  state.colorPickerIsBatch = !!isBatch;
 
   const sub = document.getElementById("batchColorCountSub");
-  if (sub) sub.textContent = `Будет изменено записей: ${state.selectedBatchIds.size}`;
+  if (sub) sub.textContent = `Будет изменено записей: ${ids.length}`;
 
-  // Determine common current color across selected sessions to highlight active swatch
-  const selectedIds = Array.from(state.selectedBatchIds);
-  const selectedSessions = state.sessions.filter(s => selectedIds.includes(s.id));
+  // Determine common current color across target sessions to highlight active swatch
+  const selectedSessions = state.sessions.filter(s => ids.includes(s.id));
   let activeColor = null;
   if (selectedSessions.length > 0) {
     const firstColor = (selectedSessions[0].color || "").toLowerCase();
@@ -4442,8 +4491,23 @@ function openBatchColorPicker(e) {
   openModal("modalBatchColor");
 }
 
+function openBatchColorPicker(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  if (state.selectedBatchIds.size > 0) {
+    openColorPickerModalForIds(Array.from(state.selectedBatchIds), true);
+  } else if (state.focusedId) {
+    openColorPickerModalForIds([state.focusedId], false);
+  }
+}
+
 async function applyBatchColor(color) {
-  const ids = Array.from(state.selectedBatchIds);
+  const ids = (Array.isArray(state.colorPickerTargetIds) && state.colorPickerTargetIds.length > 0)
+    ? state.colorPickerTargetIds
+    : Array.from(state.selectedBatchIds);
+  const wasBatch = state.colorPickerIsBatch;
   if (ids.length === 0) return;
   try {
     await apiFetch("/api/sessions/batch", {
@@ -4451,7 +4515,11 @@ async function applyBatchColor(color) {
       body: JSON.stringify({ ids, field: "color", value: color }),
     });
     closeModal("modalBatchColor");
-    state.selectedBatchIds.clear();
+    state.colorPickerTargetIds = null;
+    state.colorPickerIsBatch = false;
+    if (wasBatch) {
+      state.selectedBatchIds.clear();
+    }
     await refreshData();
   } catch (err) {
     showToast("Не удалось обновить цвет записей: " + err.message, "error");
@@ -4585,9 +4653,19 @@ async function handleBatchEditSubmit(e) {
   let value = valEl ? valEl.value : "";
 
   if (field === "cash") {
-    value = parseCash(value);
+    const parsedCash = parseStrictCash(value);
+    if (parsedCash === null) {
+      showToast("Некорректный формат кэша (ожидается число, например 1500 или -250.5)", "warning");
+      return;
+    }
+    value = parsedCash;
   } else if (field === "duration") {
-    value = parseInt(value, 10) || 0;
+    const parsedDur = parseStrictDuration(value);
+    if (parsedDur === null) {
+      showToast("Некорректная длительность (ожидается целое неотрицательное число минут)", "warning");
+      return;
+    }
+    value = parsedDur;
   } else if (field === "no_stats") {
     value = (value === "true");
   }
@@ -4661,6 +4739,9 @@ function openModal(id) {
 function closeModal(id) {
   const d = document.getElementById(id);
   if (d && typeof d.close === "function") {
+    if (document.activeElement && d.contains(document.activeElement) && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
     d.close();
     const openModals = document.querySelectorAll("dialog[open]");
     if (openModals.length === 0) {
@@ -4890,14 +4971,27 @@ async function editFocusedField(field) {
       }
       try {
         if (field === "cash") {
-          newVal = parseCash(newVal);
+          const parsedCash = parseStrictCash(newVal);
+          if (parsedCash === null) {
+            showToast("Некорректный формат кэша (ожидается число)", "warning");
+            return;
+          }
+          newVal = parsedCash;
         } else if (field === "duration") {
-          newVal = parseInt(newVal, 10) || 0;
+          const parsedDur = parseStrictDuration(newVal);
+          if (parsedDur === null) {
+            showToast("Некорректная длительность (ожидается целое неотрицательное число минут)", "warning");
+            return;
+          }
+          newVal = parsedDur;
         }
         await apiFetch(`/api/sessions/${s.id}/field`, {
           method: "PATCH",
           body: JSON.stringify({ field, value: newVal }),
         });
+        if (field === "type") {
+          await fetchTypes();
+        }
         await refreshData();
       } catch (err) {
         showToast("Ошибка обновления поля: " + err.message, "error");
@@ -6186,7 +6280,7 @@ function initGlobalKeyboard() {
         moveFocusedSession(-1);
         break;
       case "a":
-      case "а":
+      case "ф":
         e.preventDefault();
         openAddModal();
         break;
@@ -6397,6 +6491,26 @@ function parseCash(val) {
   const s = String(val).replace(",", ".").trim();
   const num = parseFloat(s);
   return isNaN(num) ? 0.0 : Math.round(num * 100) / 100;
+}
+
+function parseStrictCash(val) {
+  if (val === undefined || val === null) return 0.0;
+  const s = String(val).replace(",", ".").trim();
+  if (s === "") return 0.0;
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return null;
+  const num = Number(s);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function parseStrictDuration(val) {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  if (s === "") return null;
+  if (!/^\d+$/.test(s)) return null;
+  const num = parseInt(s, 10);
+  if (!Number.isFinite(num) || num < 0 || num > 10080) return null;
+  return num;
 }
 
 function formatCash(val) {
@@ -6614,12 +6728,12 @@ function openMoveCalendarModal(ids) {
   if (!Array.isArray(ids) || ids.length === 0) return;
   pendingMoveSessionIds = ids;
 
-  const countEl = document.getElementById("moveCalCount");
-  if (countEl) countEl.textContent = ids.length;
+  const subEl = document.getElementById("moveCalSub");
+  if (subEl) subEl.textContent = `Записей к переносу: ${ids.length}`;
 
-  const sel = document.getElementById("moveCalTargetSelect");
-  const customGroup = document.getElementById("moveCalCustomGroup");
-  const customInp = document.getElementById("moveCalCustomPrefix");
+  const sel = document.getElementById("moveTargetSelect");
+  const customGroup = document.getElementById("moveCustomKeyGroup");
+  const customInp = document.getElementById("moveCustomKeyInput");
   if (!sel) return;
 
   const activeKey = (state.config && state.config.active_calendar) ? state.config.active_calendar : "";
@@ -6648,8 +6762,8 @@ function openMoveCalendarModal(ids) {
 }
 
 function onMoveTargetSelectChange(val) {
-  const customGroup = document.getElementById("moveCalCustomGroup");
-  const customInp = document.getElementById("moveCalCustomPrefix");
+  const customGroup = document.getElementById("moveCustomKeyGroup");
+  const customInp = document.getElementById("moveCustomKeyInput");
   if (customGroup) {
     customGroup.style.display = val === "__custom__" ? "flex" : "none";
   }
@@ -6662,8 +6776,8 @@ async function handleMoveCalendarSubmit(e) {
   if (e && typeof e.preventDefault === "function") e.preventDefault();
   if (!pendingMoveSessionIds || pendingMoveSessionIds.length === 0) return;
 
-  const sel = document.getElementById("moveCalTargetSelect");
-  const customInp = document.getElementById("moveCalCustomPrefix");
+  const sel = document.getElementById("moveTargetSelect");
+  const customInp = document.getElementById("moveCustomKeyInput");
   let targetCalendar = sel ? sel.value : "";
   if (targetCalendar === "__custom__") {
     targetCalendar = customInp ? customInp.value.trim() : "";
