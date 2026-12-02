@@ -50,9 +50,9 @@ func (a *App) editSession(id string) {
 	fmt.Println("Что редактируем?")
 	fmt.Println("1. Наименование   4. Продолжительность   7. Кэш         10. Дублировать")
 	fmt.Println("2. Тип            5. Комментарий          8. Полностью   11. В др. календарь")
-	fmt.Println("3. Время          6. Статус              9. Дата         0. Отмена")
+	fmt.Println("3. Время          6. Статус              9. Дата         12. Учёт в стат.  13. Цвет")
 	if a.cfg.ShowHints {
-		fmt.Println(color.Cyan("  → Номер поля (1–11) для действия, Enter без ввода — оставить, '-' очистить, 0 отмена"))
+		fmt.Println(color.Cyan("  → Номер поля (1–13) для действия, Enter без ввода — оставить, '-' очистить, 0 отмена"))
 	}
 
 	choice := a.prompt("")
@@ -114,8 +114,31 @@ func (a *App) editSession(id string) {
 	case "11", "move", "m", "м":
 		a.moveSessionCLI(session)
 		return
+	case "12", "nostats", "stats", "стат", "учет", "учёт":
+		curr := "включён (запись учитывается)"
+		if session.NoStats {
+			curr = "выключен (запись исключена [⊘])"
+		}
+		fmt.Printf("Текущий статус учёта: %s\n", curr)
+		fmt.Println("  1. Учитывать в статистике")
+		fmt.Println("  2. Исключить из статистики")
+		fmt.Println("  0. Отмена")
+		switch a.prompt("") {
+		case "1":
+			b := false
+			patch.NoStats = &b
+		case "2":
+			b := true
+			patch.NoStats = &b
+		default:
+			cancelled = true
+		}
+	case "13", "color", "цвет":
+		if col, ok := a.askColorPicker(session.Color); set(ok) {
+			patch.Color = &col
+		}
 	default:
-		fmt.Println(color.Red(errMark + " Некорректный выбор (0–11)"))
+		fmt.Println(color.Red(errMark + " Некорректный выбор (0–13)"))
 		return
 	}
 
@@ -237,7 +260,7 @@ func (a *App) askCashChange(current float64) (float64, bool, bool) {
 	default:
 		c, err := calendar.ParseCash(v)
 		if err != nil {
-			fmt.Println(color.Red(errMark + " Некорректная сумма (введите число, напр. 1500 или -300)"))
+			fmt.Println(color.Red(errMark + " Некорректное значение кэша (введите число, напр. 1500 или -300)"))
 			return a.askCashChange(current)
 		}
 		return c, true, c != current
@@ -420,4 +443,121 @@ func (a *App) undoCLI() {
 		return
 	}
 	fmt.Println(color.Green(okMark + " Отменено действие: " + desc))
+}
+
+func (a *App) askColorPicker(current string) (string, bool) {
+	if current != "" {
+		fmt.Printf("Текущий цвет подсветки: %s %s\n", color.Hex(current, "██"), current)
+	} else {
+		fmt.Println("Текущий цвет подсветки: без подсветки")
+	}
+	fmt.Println("Выберите цвет подсветки:")
+	fmt.Printf("  1. %s Синий (#3b82f6)      5. %s Красный (#ef4444)\n", color.Hex("#3b82f6", "██"), color.Hex("#ef4444", "██"))
+	fmt.Printf("  2. %s Зелёный (#22c55e)    6. %s Голубой (#06b6d4)\n", color.Hex("#22c55e", "██"), color.Hex("#06b6d4", "██"))
+	fmt.Printf("  3. %s Жёлтый (#eab308)     7. %s Фиолетовый (#a855f7)\n", color.Hex("#eab308", "██"), color.Hex("#a855f7", "██"))
+	fmt.Printf("  4. %s Оранжевый (#f97316)  8. %s Серый (#64748b)\n", color.Hex("#f97316", "██"), color.Hex("#64748b", "██"))
+	fmt.Println("  9. Свой HEX               0. Сбросить цвет (без подсветки)")
+
+	switch strings.TrimSpace(a.prompt("")) {
+	case "1":
+		return "#3b82f6", true
+	case "2":
+		return "#22c55e", true
+	case "3":
+		return "#eab308", true
+	case "4":
+		return "#f97316", true
+	case "5":
+		return "#ef4444", true
+	case "6":
+		return "#06b6d4", true
+	case "7":
+		return "#a855f7", true
+	case "8":
+		return "#64748b", true
+	case "9":
+		hex := strings.TrimSpace(a.prompt("Введите HEX цвет (#RRGGBB):"))
+		if hex != "" && !isCancel(hex) {
+			if !strings.HasPrefix(hex, "#") {
+				hex = "#" + hex
+			}
+			return hex, true
+		}
+		return "", false
+	case "0", "-":
+		return "", true
+	default:
+		return "", false
+	}
+}
+
+func parseColorArg(arg string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(arg))
+	switch v {
+	case "", "clear", "none", "reset", "off", "0", "-", "нет", "сброс":
+		return "", true
+	case "blue", "синий":
+		return "#3b82f6", true
+	case "green", "зелёный", "зеленый":
+		return "#22c55e", true
+	case "yellow", "жёлтый", "желтый":
+		return "#eab308", true
+	case "orange", "оранжевый":
+		return "#f97316", true
+	case "red", "красный":
+		return "#ef4444", true
+	case "cyan", "голубой":
+		return "#06b6d4", true
+	case "purple", "violet", "фиолетовый":
+		return "#a855f7", true
+	case "pink", "розовый":
+		return "#ec4899", true
+	case "gray", "grey", "серый":
+		return "#64748b", true
+	default:
+		hex := strings.TrimPrefix(v, "#")
+		if len(hex) == 6 {
+			for _, r := range hex {
+				if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+					return "", false
+				}
+			}
+			return "#" + hex, true
+		}
+		return "", false
+	}
+}
+
+func (a *App) setColorCLI(id, colorArg string) {
+	session, ok := a.svc.ByID(id)
+	if !ok {
+		fmt.Println(color.Red(errMark + " Запись не найдена: " + id))
+		return
+	}
+	var newColor string
+	if colorArg == "" {
+		col, okPick := a.askColorPicker(session.Color)
+		if !okPick {
+			fmt.Println(color.Yellow(warnMark + " Изменение цвета отменено"))
+			return
+		}
+		newColor = col
+	} else {
+		parsed, okParse := parseColorArg(colorArg)
+		if !okParse {
+			fmt.Println(color.Red(errMark + " Неверный цвет: " + colorArg + " (укажите HEX #RRGGBB, название или clear)"))
+			return
+		}
+		newColor = parsed
+	}
+	patch := calendar.Patch{Color: &newColor}
+	if _, _, err := a.svc.UpdateEntry(a.ctx, a.cfg, session.ID, calendar.UpdateInput{Patch: patch}); err != nil {
+		fmt.Println(color.Red(errMark + " " + err.Error()))
+		return
+	}
+	if newColor == "" {
+		fmt.Println(color.Green(okMark + " Цвет подсветки записи сброшен"))
+	} else {
+		fmt.Println(color.Green(okMark+" Цвет подсветки установлен: ") + color.Hex(newColor, "██") + " " + newColor)
+	}
 }

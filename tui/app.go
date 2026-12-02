@@ -20,6 +20,7 @@ const (
 	PanelSidebar   = 1
 	PanelFeed      = 2
 	PanelInspector = 3
+	PanelStats     = 4
 
 	// Tabs for Compact / Vertical mode
 	TabFeed      = 0
@@ -42,13 +43,21 @@ type App struct {
 
 	activeTab int // TabFeed, TabCalendar, TabInspector, TabStats (for compact mode)
 
-	focusPanel    int // PanelCalendar, PanelSidebar, PanelFeed, PanelInspector
-	lastLeftPanel int // PanelCalendar or PanelSidebar (for natural Left arrow restore)
+	focusPanel     int // PanelCalendar, PanelSidebar, PanelFeed, PanelInspector, PanelStats
+	lastLeftPanel  int // PanelCalendar or PanelSidebar (for natural Left arrow restore)
+	lastRightPanel int // PanelInspector or PanelStats (for natural Right arrow restore)
+	statsScroll    int
 	periodMode    string
 	startDate     time.Time
 	endDate       time.Time
-	typeFilters   map[string]bool
-	searchQuery   string
+	typeFilters        map[string]bool
+	typeStatsFilters   map[string]bool
+	statusFilters      map[string]bool
+	statusStatsFilters map[string]bool
+	onlyUncounted      bool
+	filterCash         string // "all", "has_cash", "no_cash"
+	filterSeries       string // "all", "series_only", "single_only"
+	searchQuery        string
 
 	allSessions []models.Session
 	sessions    []models.Session
@@ -65,7 +74,8 @@ type App struct {
 	calHeaderBtn   int // 0: ◄, 1: ►, 2: [Год]
 	rangeAnchor    *time.Time
 
-	sidebarIdx int // in PanelSidebar: 0..4 (presets), 5.. (categories)
+	sidebarIdx    int // in PanelSidebar: 0..4 (presets), 5.. (categories, statuses, cash, series)
+	sidebarScroll int
 
 	activeModal Modal
 	statusMsg   string
@@ -139,11 +149,19 @@ func NewApp(svc *calendar.Service, cfg *models.Config, cfgPath, version string) 
 		cfgPath:       cfgPath,
 		version:       version,
 		ctx:           context.Background(),
-		focusPanel:    PanelFeed,
-		lastLeftPanel: PanelCalendar,
-		periodMode:    initialPeriod,
+		focusPanel:     PanelFeed,
+		lastLeftPanel:  PanelCalendar,
+		lastRightPanel: PanelInspector,
+		statsScroll:    0,
+		periodMode:     initialPeriod,
 		selectedIDs:   make(map[string]bool),
-		typeFilters:   make(map[string]bool),
+		typeFilters:        nil,
+		typeStatsFilters:   nil,
+		statusFilters:      nil,
+		statusStatsFilters: nil,
+		onlyUncounted:      false,
+		filterCash:    "all",
+		filterSeries:  "all",
 		calYear:       now.Year(),
 		calMonth:      int(now.Month()),
 		calDay:        now.Day(),
@@ -154,6 +172,8 @@ func NewApp(svc *calendar.Service, cfg *models.Config, cfgPath, version string) 
 		sortField:     sortField,
 		sortAsc:       sortAsc,
 	}
+	app.restoreLastFilter()
+	app.reloadSessions()
 	return app
 }
 
@@ -291,36 +311,453 @@ func (a *App) persistConfig() {
 
 func (a *App) isTypeFilterActive(t string) bool {
 	if a.typeFilters == nil {
-		return false
+		return true
 	}
 	return a.typeFilters[strings.ToLower(strings.TrimSpace(t))]
 }
 
 func (a *App) toggleTypeFilter(t string) {
+	key := strings.ToLower(strings.TrimSpace(t))
+	types := a.getAvailableTypes()
 	if a.typeFilters == nil {
 		a.typeFilters = make(map[string]bool)
-	}
-	key := strings.ToLower(strings.TrimSpace(t))
-	if a.typeFilters[key] {
+		for _, other := range types {
+			otherKey := strings.ToLower(strings.TrimSpace(other))
+			if otherKey != key {
+				a.typeFilters[otherKey] = true
+			}
+		}
+	} else if a.typeFilters[key] {
 		delete(a.typeFilters, key)
 	} else {
 		a.typeFilters[key] = true
+		allSelected := true
+		for _, other := range types {
+			if !a.typeFilters[strings.ToLower(strings.TrimSpace(other))] {
+				allSelected = false
+				break
+			}
+		}
+		if allSelected && len(types) > 0 {
+			a.typeFilters = nil
+		}
 	}
 	a.reloadSessions()
+	a.persistFilterState()
 }
 
 func (a *App) hasActiveTypeFilters() bool {
-	for _, active := range a.typeFilters {
-		if active {
-			return true
-		}
-	}
-	return false
+	return a.typeFilters != nil
 }
 
 func (a *App) clearTypeFilters() {
-	a.typeFilters = make(map[string]bool)
+	a.typeFilters = nil
 	a.reloadSessions()
+	a.persistFilterState()
+}
+
+func (a *App) isTypeStatsFilterActive(t string) bool {
+	if a.typeStatsFilters == nil {
+		return true
+	}
+	return a.typeStatsFilters[strings.ToLower(strings.TrimSpace(t))]
+}
+
+func (a *App) toggleTypeStatsFilter(t string) {
+	key := strings.ToLower(strings.TrimSpace(t))
+	types := a.getAvailableTypes()
+	if a.typeStatsFilters == nil {
+		a.typeStatsFilters = make(map[string]bool)
+		for _, other := range types {
+			otherKey := strings.ToLower(strings.TrimSpace(other))
+			if otherKey != key {
+				a.typeStatsFilters[otherKey] = true
+			}
+		}
+	} else if a.typeStatsFilters[key] {
+		delete(a.typeStatsFilters, key)
+	} else {
+		a.typeStatsFilters[key] = true
+		allSelected := true
+		for _, other := range types {
+			if !a.typeStatsFilters[strings.ToLower(strings.TrimSpace(other))] {
+				allSelected = false
+				break
+			}
+		}
+		if allSelected && len(types) > 0 {
+			a.typeStatsFilters = nil
+		}
+	}
+	a.reloadSessions()
+	a.persistFilterState()
+}
+
+func (a *App) hasActiveTypeStatsFilters() bool {
+	return a.typeStatsFilters != nil
+}
+
+func (a *App) isStatusFilterActive(st string) bool {
+	if a.statusFilters == nil {
+		return true
+	}
+	return a.statusFilters[strings.ToLower(strings.TrimSpace(st))]
+}
+
+func (a *App) toggleStatusFilter(st string) {
+	key := strings.ToLower(strings.TrimSpace(st))
+	statuses := a.getFilterStatuses()
+	if a.statusFilters == nil {
+		a.statusFilters = make(map[string]bool)
+		for _, other := range statuses {
+			otherKey := strings.ToLower(strings.TrimSpace(other))
+			if otherKey != key {
+				a.statusFilters[otherKey] = true
+			}
+		}
+	} else if a.statusFilters[key] {
+		delete(a.statusFilters, key)
+	} else {
+		a.statusFilters[key] = true
+		allSelected := true
+		for _, other := range statuses {
+			if !a.statusFilters[strings.ToLower(strings.TrimSpace(other))] {
+				allSelected = false
+				break
+			}
+		}
+		if allSelected && len(statuses) > 0 {
+			a.statusFilters = nil
+		}
+	}
+	a.reloadSessions()
+	a.persistFilterState()
+}
+
+func (a *App) hasActiveStatusFilters() bool {
+	return a.statusFilters != nil
+}
+
+func (a *App) isStatusStatsFilterActive(st string) bool {
+	if a.statusStatsFilters == nil {
+		return true
+	}
+	return a.statusStatsFilters[strings.ToLower(strings.TrimSpace(st))]
+}
+
+func (a *App) toggleStatusStatsFilter(st string) {
+	key := strings.ToLower(strings.TrimSpace(st))
+	statuses := a.getFilterStatuses()
+	if a.statusStatsFilters == nil {
+		a.statusStatsFilters = make(map[string]bool)
+		for _, other := range statuses {
+			otherKey := strings.ToLower(strings.TrimSpace(other))
+			if otherKey != key {
+				a.statusStatsFilters[otherKey] = true
+			}
+		}
+	} else if a.statusStatsFilters[key] {
+		delete(a.statusStatsFilters, key)
+	} else {
+		a.statusStatsFilters[key] = true
+		allSelected := true
+		for _, other := range statuses {
+			if !a.statusStatsFilters[strings.ToLower(strings.TrimSpace(other))] {
+				allSelected = false
+				break
+			}
+		}
+		if allSelected && len(statuses) > 0 {
+			a.statusStatsFilters = nil
+		}
+	}
+	a.reloadSessions()
+	a.persistFilterState()
+}
+
+func (a *App) hasActiveStatusStatsFilters() bool {
+	return a.statusStatsFilters != nil
+}
+
+func (a *App) getFilterStatuses() []string {
+	var statuses []string
+	seen := make(map[string]bool)
+	for _, st := range a.getAvailableStatuses() {
+		stTrim := strings.TrimSpace(st)
+		if stTrim != "" && !seen[strings.ToLower(stTrim)] {
+			statuses = append(statuses, stTrim)
+			seen[strings.ToLower(stTrim)] = true
+		}
+	}
+	hasEmpty := false
+	for _, s := range a.allSessions {
+		st := strings.TrimSpace(s.Status)
+		if st == "" {
+			hasEmpty = true
+			break
+		}
+	}
+	if hasEmpty && !seen[strings.ToLower(calendar.EmptyStatusLabel)] {
+		statuses = append(statuses, calendar.EmptyStatusLabel)
+	}
+	return statuses
+}
+
+func (a *App) getActiveFiltersCount() int {
+	count := 0
+	if a.hasActiveTypeFilters() {
+		count++
+	}
+	if a.hasActiveTypeStatsFilters() {
+		count++
+	}
+	if a.hasActiveStatusFilters() {
+		count++
+	}
+	if a.hasActiveStatusStatsFilters() {
+		count++
+	}
+	if a.onlyUncounted {
+		count++
+	}
+	if a.filterCash != "" && a.filterCash != "all" {
+		count++
+	}
+	if a.filterSeries != "" && a.filterSeries != "all" {
+		count++
+	}
+	if a.searchQuery != "" {
+		count++
+	}
+	return count
+}
+
+func (a *App) hasActiveFilters() bool {
+	return a.getActiveFiltersCount() > 0
+}
+
+func (a *App) clearAllFilters() {
+	a.typeFilters = nil
+	a.typeStatsFilters = nil
+	a.statusFilters = nil
+	a.statusStatsFilters = nil
+	a.onlyUncounted = false
+	a.filterCash = "all"
+	a.filterSeries = "all"
+	a.searchQuery = ""
+	a.reloadSessions()
+	a.persistFilterState()
+}
+
+func (a *App) currentFilterProfile() *models.FilterProfile {
+	p := &models.FilterProfile{
+		CashMode:      a.filterCash,
+		Series:        a.filterSeries,
+		OnlyUncounted: a.onlyUncounted,
+		SearchQuery:   a.searchQuery,
+		Period:        a.periodMode,
+	}
+
+	if a.typeFilters == nil {
+		p.Types = []string{"__all__"}
+	} else {
+		var active []string
+		for t, ok := range a.typeFilters {
+			if ok {
+				active = append(active, t)
+			}
+		}
+		if len(active) == 0 {
+			p.Types = []string{"__none__"}
+		} else {
+			sort.Strings(active)
+			p.Types = active
+		}
+	}
+
+	if a.typeStatsFilters == nil {
+		p.StatsTypes = []string{"__all__"}
+	} else {
+		var active []string
+		for t, ok := range a.typeStatsFilters {
+			if ok {
+				active = append(active, t)
+			}
+		}
+		if len(active) == 0 {
+			p.StatsTypes = []string{"__none__"}
+		} else {
+			sort.Strings(active)
+			p.StatsTypes = active
+		}
+	}
+
+	if a.statusFilters == nil {
+		p.Statuses = []string{"__all__"}
+	} else {
+		var active []string
+		for st, ok := range a.statusFilters {
+			if ok {
+				active = append(active, st)
+			}
+		}
+		if len(active) == 0 {
+			p.Statuses = []string{"__none__"}
+		} else {
+			sort.Strings(active)
+			p.Statuses = active
+		}
+	}
+
+	if a.statusStatsFilters == nil {
+		p.StatsStatuses = []string{"__all__"}
+	} else {
+		var active []string
+		for st, ok := range a.statusStatsFilters {
+			if ok {
+				active = append(active, st)
+			}
+		}
+		if len(active) == 0 {
+			p.StatsStatuses = []string{"__none__"}
+		} else {
+			sort.Strings(active)
+			p.StatsStatuses = active
+		}
+	}
+
+	if a.periodMode == "custom" && !a.startDate.IsZero() && !a.endDate.IsZero() {
+		p.TimeFrom = a.startDate.Format("2006-01-02")
+		p.TimeTo = a.endDate.Format("2006-01-02")
+	}
+
+	return p
+}
+
+func (a *App) persistFilterState() {
+	if a == nil || a.cfg == nil {
+		return
+	}
+	a.cfg.LastFilter = a.currentFilterProfile()
+	a.persistConfig()
+}
+
+func (a *App) restoreLastFilter() {
+	if a == nil || a.cfg == nil || a.cfg.LastFilter == nil {
+		return
+	}
+	lf := a.cfg.LastFilter
+
+	// 1. Types
+	if len(lf.Types) > 0 {
+		if len(lf.Types) == 1 && lf.Types[0] == "__all__" {
+			a.typeFilters = nil
+		} else if len(lf.Types) == 1 && lf.Types[0] == "__none__" {
+			a.typeFilters = make(map[string]bool)
+		} else {
+			a.typeFilters = make(map[string]bool)
+			for _, t := range lf.Types {
+				k := strings.ToLower(strings.TrimSpace(t))
+				if k != "" && k != "__all__" {
+					a.typeFilters[k] = true
+				}
+			}
+		}
+	}
+
+	// 2. Stats Types
+	if len(lf.StatsTypes) > 0 {
+		if len(lf.StatsTypes) == 1 && lf.StatsTypes[0] == "__all__" {
+			a.typeStatsFilters = nil
+		} else if len(lf.StatsTypes) == 1 && lf.StatsTypes[0] == "__none__" {
+			a.typeStatsFilters = make(map[string]bool)
+		} else {
+			a.typeStatsFilters = make(map[string]bool)
+			for _, t := range lf.StatsTypes {
+				k := strings.ToLower(strings.TrimSpace(t))
+				if k != "" && k != "__all__" {
+					a.typeStatsFilters[k] = true
+				}
+			}
+		}
+	}
+
+	// 3. Statuses
+	if len(lf.Statuses) > 0 {
+		if len(lf.Statuses) == 1 && lf.Statuses[0] == "__all__" {
+			a.statusFilters = nil
+		} else if len(lf.Statuses) == 1 && lf.Statuses[0] == "__none__" {
+			a.statusFilters = make(map[string]bool)
+		} else {
+			a.statusFilters = make(map[string]bool)
+			for _, st := range lf.Statuses {
+				k := strings.ToLower(strings.TrimSpace(st))
+				if k != "" && k != "__all__" {
+					a.statusFilters[k] = true
+				}
+			}
+		}
+	}
+
+	// 4. Stats Statuses
+	if len(lf.StatsStatuses) > 0 {
+		if len(lf.StatsStatuses) == 1 && lf.StatsStatuses[0] == "__all__" {
+			a.statusStatsFilters = nil
+		} else if len(lf.StatsStatuses) == 1 && lf.StatsStatuses[0] == "__none__" {
+			a.statusStatsFilters = make(map[string]bool)
+		} else {
+			a.statusStatsFilters = make(map[string]bool)
+			for _, st := range lf.StatsStatuses {
+				k := strings.ToLower(strings.TrimSpace(st))
+				if k != "" && k != "__all__" {
+					a.statusStatsFilters[k] = true
+				}
+			}
+		}
+	}
+
+	// 5. Cash
+	if lf.CashMode != "" {
+		a.filterCash = lf.CashMode
+	}
+
+	// 6. Series
+	if lf.Series != "" {
+		a.filterSeries = lf.Series
+	}
+
+	// 7. Only uncounted
+	a.onlyUncounted = lf.OnlyUncounted
+
+	// 8. Search query
+	a.searchQuery = lf.SearchQuery
+
+	// 9. Period
+	if lf.Period != "" {
+		a.periodMode = lf.Period
+		switch lf.Period {
+		case "all":
+			a.sidebarIdx = 0
+		case "day", "today":
+			a.sidebarIdx = 1
+		case "week":
+			a.sidebarIdx = 2
+		case "month":
+			a.sidebarIdx = 3
+		case "custom":
+			a.sidebarIdx = 4
+			if lf.TimeFrom != "" {
+				if t, err := time.Parse("2006-01-02", lf.TimeFrom); err == nil {
+					a.startDate = t
+				}
+			}
+			if lf.TimeTo != "" {
+				if t, err := time.Parse("2006-01-02", lf.TimeTo); err == nil {
+					a.endDate = t
+				}
+			}
+		}
+	}
 }
 
 func (a *App) isDayInFilter(year, month, day int) bool {
@@ -395,13 +832,74 @@ func (a *App) reloadSessions() {
 		endKey = end.Format("20060102")
 	}
 
-	hasTypeFilter := a.hasActiveTypeFilters()
-	hasSearch := a.searchQuery != ""
-	var searchLow string
-	if hasSearch {
-		searchLow = strings.ToLower(a.searchQuery)
+	// Build unified criteria
+	var fc calendar.FilterCriteria
+	if a.typeFilters != nil {
+		var activeTypes []string
+		for t, active := range a.typeFilters {
+			if active {
+				activeTypes = append(activeTypes, t)
+			}
+		}
+		if len(activeTypes) == 0 {
+			fc.Types = []string{"__none__"}
+		} else {
+			fc.Types = activeTypes
+		}
 	}
+	if a.statusFilters != nil {
+		var activeStatuses []string
+		for st, active := range a.statusFilters {
+			if active {
+				activeStatuses = append(activeStatuses, st)
+			}
+		}
+		if len(activeStatuses) == 0 {
+			fc.Statuses = []string{"__none__"}
+		} else {
+			fc.Statuses = activeStatuses
+		}
+	}
+	if a.typeStatsFilters != nil {
+		var activeStatsTypes []string
+		for t, active := range a.typeStatsFilters {
+			if active {
+				activeStatsTypes = append(activeStatsTypes, t)
+			}
+		}
+		if len(activeStatsTypes) == 0 {
+			fc.StatsTypes = []string{"__none__"}
+		} else {
+			fc.StatsTypes = activeStatsTypes
+		}
+	}
+	if a.statusStatsFilters != nil {
+		var activeStatsStatuses []string
+		for st, active := range a.statusStatsFilters {
+			if active {
+				activeStatsStatuses = append(activeStatsStatuses, st)
+			}
+		}
+		if len(activeStatsStatuses) == 0 {
+			fc.StatsStatuses = []string{"__none__"}
+		} else {
+			fc.StatsStatuses = activeStatsStatuses
+		}
+	}
+	fc.OnlyUncounted = a.onlyUncounted
 
+	if a.filterCash != "" && a.filterCash != "all" {
+		fc.CashMode = a.filterCash
+	}
+	switch a.filterSeries {
+	case "series_only":
+		fc.SeriesMode = calendar.SeriesModeSeries
+	case "single_only":
+		fc.SeriesMode = calendar.SeriesModeSingle
+	}
+	fc.Query = a.searchQuery
+
+	var periodSessions []models.Session
 	for _, s := range a.allSessions {
 		// Period check using zero-allocation YYYYMMDD date key comparison
 		if a.periodMode != "all" {
@@ -410,22 +908,10 @@ func (a *App) reloadSessions() {
 				continue
 			}
 		}
+		periodSessions = append(periodSessions, s)
 
-		// Type filter check (multi-category)
-		if hasTypeFilter {
-			sessType := strings.ToLower(strings.TrimSpace(s.Type))
-			if !a.typeFilters[sessType] {
-				continue
-			}
-		}
-
-		// Search query check
-		if hasSearch {
-			if !strings.Contains(strings.ToLower(s.Name), searchLow) &&
-				!strings.Contains(strings.ToLower(s.Type), searchLow) &&
-				!strings.Contains(strings.ToLower(s.Notes), searchLow) {
-				continue
-			}
+		if !fc.Match(s) {
+			continue
 		}
 
 		filtered = append(filtered, s)
@@ -435,7 +921,7 @@ func (a *App) reloadSessions() {
 	calendar.SortSessions(filtered, a.sortField, a.sortAsc)
 
 	a.sessions = filtered
-	a.cachedStats = calendar.ComputeStats(filtered)
+	a.cachedStats = calendar.ComputeStatsWithFilter(periodSessions, fc.StatsTypes, fc.StatsStatuses)
 
 	if a.cursorIdx >= len(a.sessions) {
 		a.cursorIdx = len(a.sessions) - 1
@@ -471,6 +957,10 @@ func (a *App) handleKey(k Key) bool {
 
 	case k.Matches('b', 'и') || k.Matches('B', 'И'):
 		a.activeModal = NewModalCalendarManager(a)
+		return false
+
+	case k.Matches('F', 'А'):
+		a.activeModal = NewModalFilter(a)
 		return false
 
 	case k.Matches('y', 'н'):
@@ -517,14 +1007,22 @@ func (a *App) handleKey(k Key) bool {
 					a.focusPanel = PanelFeed
 				} else if a.activeTab == TabInspector {
 					a.focusPanel = PanelInspector
+					a.lastRightPanel = PanelInspector
+				} else if a.activeTab == TabStats {
+					a.focusPanel = PanelStats
+					a.lastRightPanel = PanelStats
 				}
 			}
 		} else {
-			a.focusPanel = (a.focusPanel + 1) % 4
+			a.focusPanel = (a.focusPanel + 1) % 5
 			if a.focusPanel == PanelCalendar {
 				a.lastLeftPanel = PanelCalendar
 			} else if a.focusPanel == PanelSidebar {
 				a.lastLeftPanel = PanelSidebar
+			} else if a.focusPanel == PanelInspector {
+				a.lastRightPanel = PanelInspector
+			} else if a.focusPanel == PanelStats {
+				a.lastRightPanel = PanelStats
 			}
 		}
 		return false
@@ -548,14 +1046,22 @@ func (a *App) handleKey(k Key) bool {
 					a.focusPanel = PanelFeed
 				} else if a.activeTab == TabInspector {
 					a.focusPanel = PanelInspector
+					a.lastRightPanel = PanelInspector
+				} else if a.activeTab == TabStats {
+					a.focusPanel = PanelStats
+					a.lastRightPanel = PanelStats
 				}
 			}
 		} else {
-			a.focusPanel = (a.focusPanel + 3) % 4
+			a.focusPanel = (a.focusPanel + 4) % 5
 			if a.focusPanel == PanelCalendar {
 				a.lastLeftPanel = PanelCalendar
 			} else if a.focusPanel == PanelSidebar {
 				a.lastLeftPanel = PanelSidebar
+			} else if a.focusPanel == PanelInspector {
+				a.lastRightPanel = PanelInspector
+			} else if a.focusPanel == PanelStats {
+				a.lastRightPanel = PanelStats
 			}
 		}
 		return false
@@ -634,6 +1140,28 @@ func (a *App) handleKey(k Key) bool {
 		a.activeModal = NewModalSort(a)
 		return false
 
+	case k.Matches('u', 'г') || k.Rune == '#':
+		// Toggle stats accounting (Count in stats: Yes/No)
+		if a.focusPanel == PanelSidebar {
+			a.handleSidebarKey(k)
+		} else {
+			a.toggleSessionStatsCount()
+		}
+		return false
+
+	case k.Type == KeyRune && (k.Rune == 'C' || k.Rune == 'С'):
+		// Change record backlight color
+		currColor := ""
+		targetID := ""
+		if len(a.sessions) > 0 && a.cursorIdx < len(a.sessions) {
+			currColor = a.sessions[a.cursorIdx].Color
+			if len(a.selectedIDs) == 0 {
+				targetID = a.sessions[a.cursorIdx].ID
+			}
+		}
+		a.activeModal = NewModalColorPicker(currColor, targetID)
+		return false
+
 	case k.Matches('c', 'с'):
 		// Clone / duplicate focused session
 		if len(a.sessions) > 0 && a.cursorIdx < len(a.sessions) {
@@ -652,7 +1180,7 @@ func (a *App) handleKey(k Key) bool {
 		a.openMoveToCalendarModal()
 		return false
 
-	case k.Matches('u', 'г'):
+	case k.Type == KeyCtrlZ || k.Matches('z', 'я'):
 		// Undo last action
 		a.undoLastAction()
 		return false
@@ -671,15 +1199,17 @@ func (a *App) handleKey(k Key) bool {
 		if a.width < 115 {
 			a.activeTab = TabInspector
 			a.focusPanel = PanelInspector
+			a.lastRightPanel = PanelInspector
 		} else {
 			a.focusPanel = PanelInspector
+			a.lastRightPanel = PanelInspector
 		}
 		return false
 
 	case k.Matches('t', 'е'):
 		types := a.getAvailableTypes()
 		catStart := 5
-		isCategoriesFocused := a.focusPanel == PanelSidebar && a.sidebarIdx >= catStart
+		isCategoriesFocused := a.focusPanel == PanelSidebar && a.sidebarIdx >= catStart && a.sidebarIdx < catStart+len(types)
 
 		if len(types) == 0 {
 			a.focusPanel = PanelSidebar
@@ -756,6 +1286,18 @@ func (a *App) handleKey(k Key) bool {
 		}
 		return false
 
+	case k.Matches('o', 'щ'):
+		// Toggle only uncounted in statistics filter
+		a.onlyUncounted = !a.onlyUncounted
+		a.reloadSessions()
+		a.persistFilterState()
+		if a.onlyUncounted {
+			a.setStatusMsg("Фильтр: только не учтённые в статистике записи")
+		} else {
+			a.setStatusMsg("Фильтр неучтённых записей отключён")
+		}
+		return false
+
 	case k.Matches('d', 'в') || k.Type == KeyDelete:
 		// Delete session(s)
 		if len(a.selectedIDs) > 0 {
@@ -788,6 +1330,9 @@ func (a *App) handleKey(k Key) bool {
 			} else if a.focusPanel == PanelSidebar {
 				a.handleSidebarKey(k)
 				return false
+			} else if a.focusPanel == PanelStats {
+				a.handleStatsKey(Key{Type: KeyRune, Rune: 'o'})
+				return false
 			}
 		}
 		// Toggle selection in Feed
@@ -813,9 +1358,9 @@ func (a *App) handleKey(k Key) bool {
 			a.setStatusMsg("Выделение снято")
 			return false
 		}
-		if a.hasActiveTypeFilters() {
-			a.clearTypeFilters()
-			a.setStatusMsg("Фильтры категорий сброшены: Все категории")
+		if a.hasActiveFilters() {
+			a.clearAllFilters()
+			a.setStatusMsg("✕ Все фильтры сброшены (как в вебе)")
 			return false
 		}
 		if a.width < 115 && a.activeTab != TabFeed {
@@ -861,6 +1406,8 @@ func (a *App) handleKey(k Key) bool {
 		a.handleFeedKey(k)
 	case PanelInspector:
 		a.handleInspectorKey(k)
+	case PanelStats:
+		a.handleStatsKey(k)
 	}
 
 	return false
@@ -928,8 +1475,8 @@ func (a *App) getAddSessionDate() string {
 		}
 	}
 
-	// 3. If in Feed or Inspector panel with a selected session, inherit that session's date:
-	if (a.focusPanel == PanelFeed || a.focusPanel == PanelInspector || (a.width < 115 && a.activeTab == TabInspector)) &&
+	// 3. If in Feed, Inspector or Stats panel with a selected session, inherit that session's date:
+	if (a.focusPanel == PanelFeed || a.focusPanel == PanelInspector || a.focusPanel == PanelStats || (a.width < 115 && a.activeTab == TabInspector)) &&
 		len(a.sessions) > 0 && a.cursorIdx < len(a.sessions) {
 		sDate := a.sessions[a.cursorIdx].Date()
 		if parsed, err := parser.ParseDate(sDate, a.today()); err == nil {
@@ -965,8 +1512,13 @@ func (a *App) handleFeedKey(k Key) {
 		if a.width < 115 {
 			a.activeTab = TabInspector
 			a.focusPanel = PanelInspector
+			a.lastRightPanel = PanelInspector
 		} else {
-			a.focusPanel = PanelInspector
+			if a.lastRightPanel == PanelStats {
+				a.focusPanel = PanelStats
+			} else {
+				a.focusPanel = PanelInspector
+			}
 		}
 	case k.Type == KeyUp || k.Matches('k', 'л'):
 		if a.cursorIdx > 0 {
@@ -1096,7 +1648,6 @@ func (a *App) handleCalendarKey(k Key) {
 				a.focusPanel = PanelSidebar
 				a.lastLeftPanel = PanelSidebar
 				a.sidebarIdx = 0
-				a.applySidebarNav(false)
 			} else {
 				a.calYear = nextWeek.Year()
 				a.calMonth = int(nextWeek.Month())
@@ -1150,17 +1701,35 @@ func (a *App) handleCalendarKey(k Key) {
 
 func (a *App) handleSidebarKey(k Key) {
 	types := a.getAvailableTypes()
+	statuses := a.getFilterStatuses()
 	numPresets := 5
-	maxIdx := numPresets - 1
-	if len(types) > 0 {
-		maxIdx = numPresets + len(types) - 1
+	numCash := 5
+	numSeries := 3
+	hasReset := a.hasActiveFilters()
+	numReset := 0
+	if hasReset {
+		numReset = 1
 	}
+	totalItems := numPresets + len(types) + len(statuses) + numCash + numSeries + numReset
+	maxIdx := totalItems - 1
+	if maxIdx < 0 {
+		maxIdx = 0
+	}
+
+	catStart := numPresets
+	catEnd := catStart + len(types)
+	statusStart := catEnd
+	statusEnd := statusStart + len(statuses)
+	cashStart := statusEnd
+	cashEnd := cashStart + numCash
+	seriesStart := cashEnd
+	seriesEnd := seriesStart + numSeries
+	resetIdx := seriesEnd
 
 	switch {
 	case k.Type == KeyUp || k.Matches('k', 'л'):
 		if a.sidebarIdx > 0 {
 			a.sidebarIdx--
-			a.applySidebarNav(false)
 		} else {
 			// Move up into Calendar Grid!
 			a.focusPanel = PanelCalendar
@@ -1178,33 +1747,53 @@ func (a *App) handleSidebarKey(k Key) {
 	case k.Type == KeyDown || k.Matches('j', 'о'):
 		if a.sidebarIdx < maxIdx {
 			a.sidebarIdx++
-			a.applySidebarNav(false)
 		}
 
-	case k.Type == KeyEnter:
+	case k.Matches('c', 'с'):
+		if a.hasActiveFilters() {
+			a.clearAllFilters()
+			if a.sidebarIdx >= resetIdx {
+				a.sidebarIdx = 0
+			}
+			a.setStatusMsg("✕ Все фильтры сброшены (как в вебе)")
+			return
+		}
+
+	case k.Type == KeyEnter || k.Type == KeySpace:
 		a.applySidebarNav(true)
 
-	case k.Type == KeySpace:
-		if a.sidebarIdx == 4 {
-			// "Период..."
-			a.applySidebarNav(true)
-		} else if a.sidebarIdx >= numPresets {
-			catIdx := a.sidebarIdx - numPresets
+	case k.Matches('u', 'г') || k.Rune == '#' || k.Rune == 'U' || k.Rune == 'Г':
+		if a.sidebarIdx >= catStart && a.sidebarIdx < catEnd {
+			catIdx := a.sidebarIdx - catStart
 			if catIdx >= 0 && catIdx < len(types) {
 				t := types[catIdx]
-				a.toggleTypeFilter(t)
-				if a.isTypeFilterActive(t) {
-					a.setStatusMsg("Включена категория: " + t)
+				a.toggleTypeStatsFilter(t)
+				if a.isTypeStatsFilterActive(t) {
+					a.setStatusMsg("Категория учитывается в статистике: " + t)
 				} else {
-					a.setStatusMsg("Отключена категория: " + t)
+					a.setStatusMsg("Категория исключена из статистики: " + t)
+				}
+			}
+		} else if a.sidebarIdx >= statusStart && a.sidebarIdx < statusEnd {
+			statusIdx := a.sidebarIdx - statusStart
+			if statusIdx >= 0 && statusIdx < len(statuses) {
+				st := statuses[statusIdx]
+				a.toggleStatusStatsFilter(st)
+				if a.isStatusStatsFilterActive(st) {
+					a.setStatusMsg("Статус учитывается в статистике: " + st)
+				} else {
+					a.setStatusMsg("Статус исключен из статистики: " + st)
 				}
 			}
 		}
 
 	case k.Type == KeyEsc:
-		if a.hasActiveTypeFilters() {
-			a.clearTypeFilters()
-			a.setStatusMsg("Фильтры категорий очищены")
+		if a.hasActiveFilters() {
+			a.clearAllFilters()
+			if a.sidebarIdx >= resetIdx {
+				a.sidebarIdx = 0
+			}
+			a.setStatusMsg("✕ Все фильтры сброшены (как в вебе)")
 		} else {
 			a.focusPanel = PanelFeed
 			if a.width < 115 {
@@ -1215,6 +1804,10 @@ func (a *App) handleSidebarKey(k Key) {
 }
 
 func (a *App) applySidebarNav(enterPressed bool) {
+	if !enterPressed {
+		return
+	}
+
 	presets := []struct {
 		id   string
 		name string
@@ -1229,22 +1822,21 @@ func (a *App) applySidebarNav(enterPressed bool) {
 	if a.sidebarIdx >= 0 && a.sidebarIdx < len(presets) {
 		p := presets[a.sidebarIdx]
 		if p.id == "custom" {
-			if enterPressed {
-				curDate := time.Date(a.calYear, time.Month(a.calMonth), a.calDay, 0, 0, 0, 0, time.Local)
-				initFrom := curDate.Format("02.01.2006")
-				initTo := curDate.Format("02.01.2006")
-				if a.periodMode == "custom" && !a.startDate.IsZero() && !a.endDate.IsZero() {
-					initFrom = a.startDate.Format("02.01.2006")
-					initTo = a.endDate.Format("02.01.2006")
-				}
-				a.activeModal = NewModalDateRange(initFrom, initTo)
+			curDate := time.Date(a.calYear, time.Month(a.calMonth), a.calDay, 0, 0, 0, 0, time.Local)
+			initFrom := curDate.Format("02.01.2006")
+			initTo := curDate.Format("02.01.2006")
+			if a.periodMode == "custom" && !a.startDate.IsZero() && !a.endDate.IsZero() {
+				initFrom = a.startDate.Format("02.01.2006")
+				initTo = a.endDate.Format("02.01.2006")
 			}
+			a.activeModal = NewModalDateRange(initFrom, initTo)
 			return
 		}
 
 		a.periodMode = p.id
 		a.rangeAnchor = nil
 		a.reloadSessions()
+		a.persistFilterState()
 
 		switch p.id {
 		case "all":
@@ -1256,32 +1848,93 @@ func (a *App) applySidebarNav(enterPressed bool) {
 		case "month":
 			a.setStatusMsg(fmt.Sprintf("Выбран период: Месяц (%02d.%d)", a.calMonth, a.calYear))
 		}
-
-		if enterPressed {
-			a.focusPanel = PanelFeed
-			if a.width < 115 {
-				a.activeTab = TabFeed
-			}
-		}
 		return
 	}
 
 	types := a.getAvailableTypes()
-	catIdx := a.sidebarIdx - len(presets)
-	if catIdx >= 0 && catIdx < len(types) {
-		if enterPressed {
-			t := types[catIdx]
-			a.toggleTypeFilter(t)
-			if a.isTypeFilterActive(t) {
-				a.setStatusMsg("Включена категория: " + t)
-			} else {
-				a.setStatusMsg("Отключена категория: " + t)
-			}
-			a.focusPanel = PanelFeed
-			if a.width < 115 {
-				a.activeTab = TabFeed
-			}
+	catStart := len(presets)
+	catEnd := catStart + len(types)
+
+	if a.sidebarIdx >= catStart && a.sidebarIdx < catEnd {
+		catIdx := a.sidebarIdx - catStart
+		t := types[catIdx]
+		a.toggleTypeFilter(t)
+		if a.isTypeFilterActive(t) {
+			a.setStatusMsg("Включена категория: " + t)
+		} else {
+			a.setStatusMsg("Отключена категория: " + t)
 		}
+		return
+	}
+
+	statuses := a.getFilterStatuses()
+	statusStart := catEnd
+	statusEnd := statusStart + len(statuses)
+
+	if a.sidebarIdx >= statusStart && a.sidebarIdx < statusEnd {
+		statusIdx := a.sidebarIdx - statusStart
+		st := statuses[statusIdx]
+		a.toggleStatusFilter(st)
+		if a.isStatusFilterActive(st) {
+			a.setStatusMsg("Включен статус: " + st)
+		} else {
+			a.setStatusMsg("Отключен статус: " + st)
+		}
+		return
+	}
+
+	cashOptions := []struct {
+		id   string
+		name string
+	}{
+		{"all", "Все"},
+		{"has_cash", "С кэшем (≠0)"},
+		{"positive", "Кэш > 0"},
+		{"negative", "Кэш < 0"},
+		{"no_cash", "Без кэша (=0)"},
+	}
+	cashStart := statusEnd
+	cashEnd := cashStart + len(cashOptions)
+
+	if a.sidebarIdx >= cashStart && a.sidebarIdx < cashEnd {
+		cashIdx := a.sidebarIdx - cashStart
+		opt := cashOptions[cashIdx]
+		a.filterCash = opt.id
+		a.reloadSessions()
+		a.persistFilterState()
+		a.setStatusMsg("Выбран фильтр кэша: " + opt.name)
+		return
+	}
+
+	seriesOptions := []struct {
+		id   string
+		name string
+	}{
+		{"all", "Все"},
+		{"series_only", "Серии"},
+		{"single_only", "Одиночные"},
+	}
+	seriesStart := cashEnd
+	seriesEnd := seriesStart + len(seriesOptions)
+
+	if a.sidebarIdx >= seriesStart && a.sidebarIdx < seriesEnd {
+		seriesIdx := a.sidebarIdx - seriesStart
+		opt := seriesOptions[seriesIdx]
+		a.filterSeries = opt.id
+		a.reloadSessions()
+		a.persistFilterState()
+		a.setStatusMsg("Выбран фильтр повторов: " + opt.name)
+		return
+	}
+
+	resetIdx := seriesEnd
+	if a.hasActiveFilters() && a.sidebarIdx == resetIdx {
+		a.clearAllFilters()
+		if a.sidebarIdx >= resetIdx {
+			a.sidebarIdx = 0
+		}
+		a.setStatusMsg("✕ Все фильтры сброшены (как в вебе)")
+		return
 	}
 }
 func (a *App) setCompactTab(tab int) {
@@ -1294,6 +1947,10 @@ func (a *App) setCompactTab(tab int) {
 		a.lastLeftPanel = PanelCalendar
 	case TabInspector:
 		a.focusPanel = PanelInspector
+		a.lastRightPanel = PanelInspector
+	case TabStats:
+		a.focusPanel = PanelStats
+		a.lastRightPanel = PanelStats
 	}
 }
 
@@ -1303,6 +1960,14 @@ func (a *App) handleInspectorKey(k Key) {
 		a.focusPanel = PanelFeed
 		if a.width < 115 {
 			a.activeTab = TabFeed
+		}
+	case k.Type == KeyDown || k.Matches('j', 'о'):
+		if a.width < 115 {
+			a.setCompactTab(TabStats)
+		} else {
+			a.focusPanel = PanelStats
+			a.lastRightPanel = PanelStats
+			a.setStatusMsg("Переход в блок статистики")
 		}
 	case k.Matches('e', 'у'):
 		if len(a.sessions) > 0 && a.cursorIdx < len(a.sessions) {
@@ -1328,6 +1993,44 @@ func (a *App) handleInspectorKey(k Key) {
 			} else {
 				a.activeModal = NewModalConfirmDelete(sess.ID, 1)
 			}
+		}
+	}
+}
+
+func (a *App) handleStatsKey(k Key) {
+	switch {
+	case k.Type == KeyEsc || k.Type == KeyEnter || k.Type == KeyLeft || k.Matches('h', 'р'):
+		a.focusPanel = PanelFeed
+		if a.width < 115 {
+			a.activeTab = TabFeed
+		}
+		a.setStatusMsg("Переход к записям")
+
+	case k.Type == KeyUp || k.Matches('k', 'л'):
+		if a.statsScroll > 0 {
+			a.statsScroll--
+		} else {
+			a.focusPanel = PanelInspector
+			a.lastRightPanel = PanelInspector
+			if a.width < 115 {
+				a.activeTab = TabInspector
+			}
+			a.setStatusMsg("Переход в карточку записи")
+		}
+
+	case k.Type == KeyDown || k.Matches('j', 'о'):
+		catCount := len(a.cachedStats.TypeMinutes)
+		if catCount > 0 && a.statsScroll < catCount-1 {
+			a.statsScroll++
+		}
+
+	case k.Matches('o', 'щ'):
+		a.onlyUncounted = !a.onlyUncounted
+		a.reloadSessions()
+		if a.onlyUncounted {
+			a.setStatusMsg("Фильтр: отображаются только не учтённые в статистике записи")
+		} else {
+			a.setStatusMsg("Фильтр не учтённых записей снят")
 		}
 	}
 }
@@ -1395,6 +2098,62 @@ func (a *App) cycleSessionStatus() {
 	}
 }
 
+func (a *App) toggleSessionStatsCount() {
+	if a == nil || a.svc == nil {
+		return
+	}
+	if len(a.selectedIDs) > 0 {
+		allUncounted := true
+		for id := range a.selectedIDs {
+			if s, ok := a.svc.ByID(id); ok && !s.NoStats {
+				allUncounted = false
+				break
+			}
+		}
+		newNoStats := !allUncounted
+		patch := calendar.Patch{NoStats: &newNoStats}
+		a.svc.BeginUndoTx("изменение учёта в статистике")
+		count := 0
+		for id := range a.selectedIDs {
+			if err := a.svc.Update(id, patch); err == nil {
+				count++
+			}
+		}
+		a.svc.EndUndoTx()
+		if err := a.svc.Save(a.ctx); err != nil {
+			a.setStatusMsg("⚠ Ошибка сохранения: " + err.Error())
+		} else {
+			a.lastDataMod = a.svc.DataFilesModTime()
+			if newNoStats {
+				a.setStatusMsg(fmt.Sprintf("Учёт в статистике: выключен для %d записей (исключены)", count))
+			} else {
+				a.setStatusMsg(fmt.Sprintf("Учёт в статистике: включён для %d записей", count))
+			}
+		}
+		a.reloadSessions()
+		return
+	}
+
+	if len(a.sessions) > 0 && a.cursorIdx < len(a.sessions) {
+		sess := a.sessions[a.cursorIdx]
+		newNoStats := !sess.NoStats
+		patch := calendar.Patch{NoStats: &newNoStats}
+		if err := a.svc.Update(sess.ID, patch); err == nil {
+			if err := a.svc.Save(a.ctx); err != nil {
+				a.setStatusMsg("⚠ Ошибка сохранения: " + err.Error())
+			} else {
+				a.lastDataMod = a.svc.DataFilesModTime()
+				if newNoStats {
+					a.setStatusMsg("Учёт в статистике: выключен (запись исключена [⊘])")
+				} else {
+					a.setStatusMsg("Учёт в статистике: включён (запись учитывается)")
+				}
+			}
+			a.reloadSessions()
+		}
+	}
+}
+
 func (a *App) openMoveToCalendarModal() {
 	var ids []string
 	if len(a.selectedIDs) > 0 {
@@ -1448,8 +2207,9 @@ func (a *App) cycleTypeFilter() {
 		return
 	}
 	if !a.hasActiveTypeFilters() {
-		a.clearTypeFilters()
-		a.toggleTypeFilter(types[0])
+		a.typeFilters = map[string]bool{strings.ToLower(strings.TrimSpace(types[0])): true}
+		a.reloadSessions()
+		a.persistFilterState()
 		a.setStatusMsg("Фильтр категорий: " + types[0])
 		return
 	}
@@ -1463,11 +2223,14 @@ func (a *App) cycleTypeFilter() {
 		cur := activeList[0]
 		for i, t := range types {
 			if strings.EqualFold(t, cur) {
-				a.clearTypeFilters()
 				if i+1 < len(types) {
-					a.toggleTypeFilter(types[i+1])
-					a.setStatusMsg("Фильтр категорий: " + types[i+1])
+					next := types[i+1]
+					a.typeFilters = map[string]bool{strings.ToLower(strings.TrimSpace(next)): true}
+					a.reloadSessions()
+					a.persistFilterState()
+					a.setStatusMsg("Фильтр категорий: " + next)
 				} else {
+					a.clearTypeFilters()
 					a.setStatusMsg("Фильтр категорий сброшен: Все категории")
 				}
 				return
@@ -1577,6 +2340,10 @@ func (a *App) render() {
 		// Full 3 panels side-by-side with subtle gap
 		wSidebar := 26
 		wInspector := 34
+		if a.width >= 140 {
+			wSidebar = 28
+			wInspector = 36
+		}
 		gap := 1
 		wFeed := a.width - wSidebar - wInspector - (gap * 2)
 		xSidebar := 0
@@ -1585,7 +2352,7 @@ func (a *App) render() {
 
 		a.renderSidebar(screen, xSidebar, workspaceY, wSidebar, workspaceH)
 		a.renderFeed(screen, xFeed, workspaceY, wFeed, workspaceH)
-		a.renderInspector(screen, xInspector, workspaceY, wInspector, workspaceH)
+		a.renderRightPanel(screen, xInspector, workspaceY, wInspector, workspaceH)
 	}
 
 	// 3. Footer Bar (Dynamic multi-line wrapped hotkeys and status)
@@ -1749,10 +2516,6 @@ func (a *App) renderHeader(s *Screen) {
 	}
 
 	stSummary := a.cachedStats
-	if stSummary.TotalEntries != len(a.sessions) {
-		stSummary = calendar.ComputeStats(a.sessions)
-		a.cachedStats = stSummary
-	}
 	totalHours := stSummary.TotalHours
 
 	startX := 2 + titleW + 2
@@ -1959,8 +2722,26 @@ func (a *App) renderPresetsBox(s *Screen, x, y, w, h int) {
 	if isSidebarFocused {
 		borderCol = BorderFocus
 	}
-	s.DrawBox(x, y, w, h, "Периоды и категории", FgCyan, borderCol, BgSurface, isSidebarFocused)
+	s.DrawBox(x, y, w, h, "Периоды и фильтры", FgCyan, borderCol, BgSurface, isSidebarFocused)
+	if a.hasActiveFilters() && w >= 29 {
+		resetLbl := "✕ Сброс"
+		s.DrawText(x+w-len([]rune(resetLbl))-2, y, resetLbl, FgRed, BgSurface, len([]rune(resetLbl)), false, false, false)
+	}
 
+	type sidebarVisualRow struct {
+		isDivider    bool
+		dividerTitle string
+		itemIdx      int
+		lineText     string
+		isCursor     bool
+		isActive     bool
+		fg           string
+		bg           string
+	}
+
+	var visualRows []sidebarVisualRow
+
+	// 1. Presets (0..4)
 	presets := []struct {
 		id   string
 		name string
@@ -1980,11 +2761,7 @@ func (a *App) renderPresetsBox(s *Screen, x, y, w, h int) {
 		presets[1].name = fmt.Sprintf("День (%02d.%02d)", a.calDay, a.calMonth)
 	}
 
-	curY := y + 1
 	for i, p := range presets {
-		if curY >= y+h-1 {
-			break
-		}
 		isCursor := isSidebarFocused && a.sidebarIdx == i
 		isActive := a.periodMode == p.id || (p.id == "day" && a.periodMode == "today")
 		fg := FgMuted
@@ -1994,30 +2771,45 @@ func (a *App) renderPresetsBox(s *Screen, x, y, w, h int) {
 			fg = FgWhite
 			bg = BgHighlight
 			prefix = "► "
-		} else if isActive {
-			fg = FgCyan
-			prefix = "• "
+		}
+		activeMark := " "
+		if isActive {
+			activeMark = "•"
+			if !isCursor {
+				fg = FgCyan
+			}
 		}
 
-		s.Fill(x+2, curY, w-4, 1, ' ', fg, bg)
-		line := fmt.Sprintf("%s[%s] %s", prefix, p.num, p.name)
-		s.DrawText(x+2, curY, line, fg, bg, w-4, isCursor || isActive, false, false)
-		curY++
+		line := fmt.Sprintf("%s%s[%s] %s", prefix, activeMark, p.num, p.name)
+		visualRows = append(visualRows, sidebarVisualRow{
+			itemIdx:  i,
+			lineText: line,
+			isCursor: isCursor,
+			isActive: isActive,
+			fg:       fg,
+			bg:       bg,
+		})
 	}
 
+	// 2. Categories
 	types := a.getAvailableTypes()
-	if len(types) > 0 && curY < y+h-2 {
-		s.DrawSectionDivider(x, curY, w, "Категории", FgCyan, BorderDim, BgSurface)
-		curY++
-
+	catStart := len(presets)
+	if len(types) > 0 {
+		visualRows = append(visualRows, sidebarVisualRow{
+			isDivider:    true,
+			dividerTitle: "Категории",
+			itemIdx:      -1,
+		})
 		for i, t := range types {
-			if curY >= y+h-1 {
-				break
-			}
-			isCursor := isSidebarFocused && a.sidebarIdx == len(presets)+i
-			isSelected := a.isTypeFilterActive(t)
+			idx := catStart + i
+			isCursor := isSidebarFocused && a.sidebarIdx == idx
+			isShown := a.isTypeFilterActive(t)
+			isCounted := a.isTypeStatsFilterActive(t)
 
-			fg := FgMuted
+			fg := FgDim
+			if isShown {
+				fg = FgMain
+			}
 			bg := BgSurface
 			prefix := "  "
 			if isCursor {
@@ -2026,19 +2818,280 @@ func (a *App) renderPresetsBox(s *Screen, x, y, w, h int) {
 				prefix = "► "
 			}
 
-			check := "[ ] "
-			if isSelected {
-				check = "[✓] "
-				if !isCursor {
-					fg = FgCyan
-				}
+			checkShow := "[ ]"
+			if isShown {
+				checkShow = "[✓]"
+			}
+			checkStats := "[ ]"
+			if isCounted {
+				checkStats = "[#]"
 			}
 
-			s.Fill(x+2, curY, w-4, 1, ' ', fg, bg)
-			line := prefix + check + t
-			s.DrawText(x+2, curY, line, fg, bg, w-4, isCursor || isSelected, false, false)
-			curY++
+			maxLen := w - 12
+			if maxLen < 3 {
+				maxLen = 3
+			}
+			line := fmt.Sprintf("%s%s%s %s", prefix, checkShow, checkStats, TruncateString(t, maxLen, "…"))
+			visualRows = append(visualRows, sidebarVisualRow{
+				itemIdx:  idx,
+				lineText: line,
+				isCursor: isCursor,
+				isActive: isShown,
+				fg:       fg,
+				bg:       bg,
+			})
 		}
+	}
+
+	// 3. Statuses
+	statuses := a.getFilterStatuses()
+	statusStart := catStart + len(types)
+	if len(statuses) > 0 {
+		visualRows = append(visualRows, sidebarVisualRow{
+			isDivider:    true,
+			dividerTitle: "Статусы",
+			itemIdx:      -1,
+		})
+		for i, st := range statuses {
+			idx := statusStart + i
+			isCursor := isSidebarFocused && a.sidebarIdx == idx
+			isShown := a.isStatusFilterActive(st)
+			isCounted := a.isStatusStatsFilterActive(st)
+
+			fg := FgDim
+			if isShown {
+				fg = FgMain
+			}
+			bg := BgSurface
+			prefix := "  "
+			if isCursor {
+				fg = FgWhite
+				bg = BgHighlight
+				prefix = "► "
+			}
+
+			checkShow := "[ ]"
+			if isShown {
+				checkShow = "[✓]"
+			}
+			checkStats := "[ ]"
+			if isCounted {
+				checkStats = "[#]"
+			}
+
+			maxLen := w - 12
+			if maxLen < 3 {
+				maxLen = 3
+			}
+			line := fmt.Sprintf("%s%s%s %s", prefix, checkShow, checkStats, TruncateString(st, maxLen, "…"))
+			visualRows = append(visualRows, sidebarVisualRow{
+				itemIdx:  idx,
+				lineText: line,
+				isCursor: isCursor,
+				isActive: isShown,
+				fg:       fg,
+				bg:       bg,
+			})
+		}
+	}
+
+	// 4. Cash
+	cashStart := statusStart + len(statuses)
+	cashOptions := []struct {
+		id   string
+		name string
+	}{
+		{"all", "Все"},
+		{"has_cash", "С кэшем (≠0)"},
+		{"positive", "Кэш > 0"},
+		{"negative", "Кэш < 0"},
+		{"no_cash", "Без кэша (=0)"},
+	}
+	visualRows = append(visualRows, sidebarVisualRow{
+		isDivider:    true,
+		dividerTitle: "Кэш",
+		itemIdx:      -1,
+	})
+	curCash := a.filterCash
+	if curCash == "" {
+		curCash = "all"
+	}
+	for i, opt := range cashOptions {
+		idx := cashStart + i
+		isCursor := isSidebarFocused && a.sidebarIdx == idx
+		isActive := curCash == opt.id
+
+		fg := FgMuted
+		bg := BgSurface
+		prefix := "  "
+		if isCursor {
+			fg = FgWhite
+			bg = BgHighlight
+			prefix = "► "
+		}
+		bullet := "( )"
+		if isActive {
+			bullet = "(•)"
+			if !isCursor {
+				fg = FgCyan
+			}
+		}
+		line := fmt.Sprintf("%s%s %s", prefix, bullet, opt.name)
+		visualRows = append(visualRows, sidebarVisualRow{
+			itemIdx:  idx,
+			lineText: line,
+			isCursor: isCursor,
+			isActive: isActive,
+			fg:       fg,
+			bg:       bg,
+		})
+	}
+
+	// 5. Series
+	seriesStart := cashStart + len(cashOptions)
+	seriesOptions := []struct {
+		id   string
+		name string
+	}{
+		{"all", "Все"},
+		{"series_only", "Серии"},
+		{"single_only", "Одиночные"},
+	}
+	visualRows = append(visualRows, sidebarVisualRow{
+		isDivider:    true,
+		dividerTitle: "Повторы",
+		itemIdx:      -1,
+	})
+	curSeries := a.filterSeries
+	if curSeries == "" {
+		curSeries = "all"
+	}
+	for i, opt := range seriesOptions {
+		idx := seriesStart + i
+		isCursor := isSidebarFocused && a.sidebarIdx == idx
+		isActive := curSeries == opt.id
+
+		fg := FgMuted
+		bg := BgSurface
+		prefix := "  "
+		if isCursor {
+			fg = FgWhite
+			bg = BgHighlight
+			prefix = "► "
+		}
+		bullet := "( )"
+		if isActive {
+			bullet = "(•)"
+			if !isCursor {
+				fg = FgCyan
+			}
+		}
+		line := fmt.Sprintf("%s%s %s", prefix, bullet, opt.name)
+		visualRows = append(visualRows, sidebarVisualRow{
+			itemIdx:  idx,
+			lineText: line,
+			isCursor: isCursor,
+			isActive: isActive,
+			fg:       fg,
+			bg:       bg,
+		})
+	}
+
+	// 6. Reset item if filters active
+	resetIdx := seriesStart + len(seriesOptions)
+	if a.hasActiveFilters() {
+		visualRows = append(visualRows, sidebarVisualRow{
+			isDivider:    true,
+			dividerTitle: "Сброс",
+			itemIdx:      -1,
+		})
+		isCursor := isSidebarFocused && a.sidebarIdx == resetIdx
+		fg := FgRed
+		bg := BgSurface
+		prefix := "  "
+		if isCursor {
+			fg = FgWhite
+			bg = BgHighlight
+			prefix = "► "
+		}
+		activeCnt := a.getActiveFiltersCount()
+		line := fmt.Sprintf("%s✕ Сбросить всё (%d)", prefix, activeCnt)
+		visualRows = append(visualRows, sidebarVisualRow{
+			itemIdx:  resetIdx,
+			lineText: line,
+			isCursor: isCursor,
+			isActive: true,
+			fg:       fg,
+			bg:       bg,
+		})
+	}
+
+	// Determine height for lines vs hint
+	availH := h - 2
+	if isSidebarFocused && h >= 6 {
+		availH = h - 3
+	}
+	if availH <= 0 {
+		return
+	}
+
+	// Locate cursor visual row
+	cursorVisualRow := 0
+	for vIdx, vr := range visualRows {
+		if vr.itemIdx == a.sidebarIdx {
+			cursorVisualRow = vIdx
+			break
+		}
+	}
+
+	// Adjust sidebarScroll
+	if len(visualRows) <= availH {
+		a.sidebarScroll = 0
+	} else {
+		if cursorVisualRow < a.sidebarScroll {
+			a.sidebarScroll = cursorVisualRow
+		}
+		if cursorVisualRow >= a.sidebarScroll+availH {
+			a.sidebarScroll = cursorVisualRow - availH + 1
+		}
+		if a.sidebarScroll > len(visualRows)-availH {
+			a.sidebarScroll = len(visualRows) - availH
+		}
+		if a.sidebarScroll < 0 {
+			a.sidebarScroll = 0
+		}
+	}
+
+	curY := y + 1
+	for i := 0; i < availH && a.sidebarScroll+i < len(visualRows); i++ {
+		vr := visualRows[a.sidebarScroll+i]
+		if vr.isDivider {
+			s.DrawSectionDivider(x, curY, w, vr.dividerTitle, FgCyan, BorderDim, BgSurface)
+		} else {
+			s.Fill(x+2, curY, w-4, 1, ' ', vr.fg, vr.bg)
+			s.DrawText(x+2, curY, vr.lineText, vr.fg, vr.bg, w-4, vr.isCursor || vr.isActive, false, false)
+		}
+		curY++
+	}
+
+	// Scroll indicators
+	if len(visualRows) > availH {
+		if a.sidebarScroll > 0 {
+			s.DrawText(x+w-2, y+1, "▲", FgCyan, BgSurface, 1, false, false, false)
+		}
+		if a.sidebarScroll+availH < len(visualRows) {
+			s.DrawText(x+w-2, y+availH, "▼", FgCyan, BgSurface, 1, false, false, false)
+		}
+	}
+
+	if isSidebarFocused && h >= 6 {
+		hintText := "[Enter/Space] Выбрать"
+		if a.hasActiveFilters() {
+			hintText = "[c/Esc] ✕ Сброс  " + hintText
+		} else if a.sidebarIdx >= catStart && a.sidebarIdx < cashStart {
+			hintText = "[Space] Показ  [u] Учёт"
+		}
+		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 1, hintText, FgDim, BgSurface)
 	}
 }
 
@@ -2081,6 +3134,10 @@ func (a *App) renderFeed(s *Screen, x, y, w, h int) {
 		title += fmt.Sprintf(" [Выбрано: %d]", len(a.selectedIDs))
 	}
 	s.DrawBox(x, y, w, h, title, FgBlue, borderCol, BgSurface, isFocused)
+	if a.hasActiveFilters() && w >= 36 {
+		resetLabel := "✕ Сброс [Esc]"
+		s.DrawText(x+w-len(resetLabel)-2, y, resetLabel, FgRed, BgSurface, len(resetLabel), false, false, false)
+	}
 
 	// Adaptive column layouts based on width w and visible_fields
 	eff := a.svc.EffectiveConfig(a.cfg)
@@ -2272,6 +3329,10 @@ func (a *App) renderFeed(s *Screen, x, y, w, h int) {
 			rowBg = BgSelected
 		}
 
+		if sess.Color != "" && !isCursor && !isSelected {
+			rowBg = HexToANSIBg(sess.Color)
+		}
+
 		s.Fill(x+1, rowY, w-2, 1, ' ', FgMain, rowBg)
 
 		// Checkbox & cursor arrow
@@ -2285,6 +3346,9 @@ func (a *App) renderFeed(s *Screen, x, y, w, h int) {
 		}
 		s.DrawText(x+1, rowY, arrow, FgCyan, rowBg, 1, true, false, false)
 		s.DrawText(colCheck, rowY, checkStr, FgCyan, rowBg, 3, isSelected, false, false)
+		if sess.Color != "" {
+			s.DrawText(colCheck+3, rowY, "▌", HexToANSI(sess.Color), rowBg, 1, true, false, false)
+		}
 
 		// Date
 		if fieldDateVis {
@@ -2301,7 +3365,11 @@ func (a *App) renderFeed(s *Screen, x, y, w, h int) {
 		if isCursor {
 			nameFg = FgWhite
 		}
-		s.DrawText(colName, rowY, TruncateString(sess.Name, wName, "…"), nameFg, rowBg, wName, isCursor, false, false)
+		dispName := sess.Name
+		if sess.NoStats {
+			dispName += " ⊘"
+		}
+		s.DrawText(colName, rowY, TruncateString(dispName, wName, "…"), nameFg, rowBg, wName, isCursor, false, false)
 
 		// Type
 		if wType > 0 {
@@ -2338,22 +3406,60 @@ func (a *App) renderFeed(s *Screen, x, y, w, h int) {
 
 		// Status pill
 		if wStatus > 0 && fieldStatusVis {
-			badgeText, bFg, _ := StatusBadge(sess.Status)
+			cColor := ""
+			if a.cfg != nil {
+				cColor = a.cfg.GetStatusColor(sess.Status)
+			}
+			badgeText, bFg, _ := StatusBadgeWithColor(sess.Status, cColor)
 			s.DrawText(colStatus, rowY, badgeText, bFg, rowBg, wStatus, true, false, false)
 		}
 	}
 }
 
+func (a *App) renderRightPanel(s *Screen, x, y, w, h int) {
+	if h < 14 {
+		if a.focusPanel == PanelStats {
+			a.renderStats(s, x, y, w, h)
+		} else {
+			a.renderInspector(s, x, y, w, h)
+		}
+		return
+	}
+
+	var inspH int
+	if len(a.sessions) == 0 || a.cursorIdx < 0 || a.cursorIdx >= len(a.sessions) {
+		inspH = 4
+	} else if h >= 28 {
+		inspH = 14
+	} else if h >= 22 {
+		inspH = 12
+	} else {
+		inspH = h / 2
+	}
+
+	statsH := h - inspH
+	if statsH < 4 {
+		statsH = 4
+		inspH = h - statsH
+	}
+
+	a.renderInspector(s, x, y, w, inspH)
+	a.renderStats(s, x, y+inspH, w, statsH)
+}
+
 func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 	borderCol := BorderDim
-	isFocused := a.focusPanel == PanelInspector || a.width < 115
+	isFocused := a.focusPanel == PanelInspector || (a.width < 115 && a.activeTab == TabInspector)
 	if isFocused {
 		borderCol = BorderFocus
 	}
 	s.DrawBox(x, y, w, h, "Карточка записи", FgGreen, borderCol, BgSurface, isFocused)
 
-	if len(a.sessions) == 0 || a.cursorIdx >= len(a.sessions) {
-		s.DrawText(x+2, y+2, "(Запись не выбрана)", FgDim, BgSurface, w-4, false, false, false)
+	if len(a.sessions) == 0 || a.cursorIdx < 0 || a.cursorIdx >= len(a.sessions) {
+		s.DrawText(x+2, y+1, "Выберите запись в списке", FgDim, BgSurface, w-4, false, false, false)
+		if h > 3 {
+			s.DrawText(x+2, y+2, "для просмотра деталей", FgDim, BgSurface, w-4, false, false, false)
+		}
 		return
 	}
 
@@ -2363,27 +3469,26 @@ func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 		maxContentW = 12
 	}
 
-	actionH := 6
-	if h < 18 {
+	actionH := 4
+	if h >= 16 {
 		actionH = 5
-	}
-	if h < 14 {
-		actionH = 4
+	} else if h < 11 {
+		actionH = 3
 	}
 	actionTop := y + h - actionH
-	if actionTop < y+5 {
-		actionTop = y + 5
+	if actionTop < y+4 {
+		actionTop = y + 4
 	}
 
 	curY := y + 1
 
-	// Title wrapping: neatly wrapped across lines
+	// Title wrapping
 	titleLines := WrapText(sess.Name, maxContentW)
 	if len(titleLines) == 0 {
 		titleLines = []string{"(Без названия)"}
 	}
 	for _, tl := range titleLines {
-		if curY >= actionTop-4 {
+		if curY >= actionTop-3 {
 			break
 		}
 		s.DrawText(x+2, curY, tl, FgWhite, BgSurface, maxContentW, true, false, false)
@@ -2393,13 +3498,14 @@ func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 	eff := a.svc.EffectiveConfig(a.cfg)
 
 	// Status badge
-	if calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldStatus) {
-		badgeText, bFg, _ := StatusBadge(sess.Status)
+	if calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldStatus) && curY < actionTop {
+		cColor := ""
+		if a.cfg != nil {
+			cColor = a.cfg.GetStatusColor(sess.Status)
+		}
+		badgeText, bFg, _ := StatusBadgeWithColor(sess.Status, cColor)
 		s.DrawText(x+2, curY, badgeText, bFg, BgSurface, maxContentW, true, false, false)
 		curY++
-		if h >= 18 {
-			curY++ // extra space on taller terminals
-		}
 	}
 
 	// Details list
@@ -2422,14 +3528,21 @@ func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 		details = append(details, struct{ lbl, val string }{"Длит.:    ", durDisp})
 	}
 	if calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldCash) {
-		details = append(details, struct{ lbl, val string }{"Кэш:      ", strconv.FormatFloat(sess.Cash, 'f', -1, 64)})
+		details = append(details, struct{ lbl, val string }{"Кэш:      ", calendar.FormatCash(sess.Cash)})
 	}
 	if calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldType) {
 		details = append(details, struct{ lbl, val string }{"Категория:", sess.Type})
 	}
-	details = append(details, struct{ lbl, val string }{"ID:       ", sess.ID})
+	statsAcc := "Да"
+	if sess.NoStats {
+		statsAcc = "Исключена (⊘)"
+	}
+	details = append(details, struct{ lbl, val string }{"В стат.:  ", statsAcc})
+	if sess.Color != "" {
+		details = append(details, struct{ lbl, val string }{"Цвет:     ", sess.Color})
+	}
 
-	valW := maxContentW - 10
+	valW := maxContentW - 11
 	if valW < 6 {
 		valW = 6
 	}
@@ -2443,13 +3556,18 @@ func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 			vLines = []string{"—"}
 		}
 		s.DrawText(x+2, curY, d.lbl, FgDim, BgSurface, 10, false, false, false)
-		s.DrawText(x+12, curY, vLines[0], FgMain, BgSurface, valW, false, false, false)
+		if d.lbl == "Цвет:     " && sess.Color != "" {
+			s.DrawText(x+13, curY, "██ ", HexToANSI(sess.Color), BgSurface, 3, false, false, false)
+			s.DrawText(x+16, curY, vLines[0], FgMain, BgSurface, valW-3, false, false, false)
+		} else {
+			s.DrawText(x+13, curY, vLines[0], FgMain, BgSurface, valW, false, false, false)
+		}
 		curY++
 		for _, vl := range vLines[1:] {
 			if curY >= actionTop {
 				break
 			}
-			s.DrawText(x+12, curY, vl, FgMain, BgSurface, valW, false, false, false)
+			s.DrawText(x+13, curY, vl, FgMain, BgSurface, valW, false, false, false)
 			curY++
 		}
 	}
@@ -2475,114 +3593,295 @@ func (a *App) renderInspector(s *Screen, x, y, w, h int) {
 	// Quick hotkeys hint pinned to bottom
 	if actionTop > y+2 && actionTop < y+h-1 {
 		s.DrawSectionDivider(x, actionTop, w, "Действия", FgCyan, BorderDim, BgSurface)
-		s.DrawText(x+2, actionTop+1, "[e] Редактировать  [c] Дубль", FgCyan, BgSurface, maxContentW, false, false, false)
-		s.DrawText(x+2, actionTop+2, "[v/s] Статус       [m] В кал.", FgBlue, BgSurface, maxContentW, false, false, false)
-		s.DrawText(x+2, actionTop+3, "[f] Изменить поле  [u] Отмена", FgYellow, BgSurface, maxContentW, false, false, false)
-		delHint := "[d] Удалить запись"
-		if a.width < 115 {
-			delHint += "  [Esc] К списку"
-		}
-		if actionTop+4 < y+h-1 {
-			s.DrawText(x+2, actionTop+4, delHint, FgRed, BgSurface, maxContentW, false, false, false)
+		if actionH >= 5 {
+			s.DrawText(x+2, actionTop+1, "[e] Редакт  [c] Дубль  [s] Статус", FgCyan, BgSurface, maxContentW, false, false, false)
+			s.DrawText(x+2, actionTop+2, "[f] Поле    [m] В кал. [u] Учет", FgBlue, BgSurface, maxContentW, false, false, false)
+			delHint := "[C] Цвет    [d] Удалить"
+			if a.width >= 115 {
+				delHint = "[C] Цвет  [d] Удал  [↓] Стат"
+			} else {
+				delHint = "[C] Цвет  [d] Удал  [Esc] Спис"
+			}
+			s.DrawText(x+2, actionTop+3, delHint, FgRed, BgSurface, maxContentW, false, false, false)
+		} else if actionH >= 4 {
+			s.DrawText(x+2, actionTop+1, "[e] Изм  [c] Дубль  [s] Статус", FgCyan, BgSurface, maxContentW, false, false, false)
+			delHint := "[C] Цвет  [d] Удал"
+			if a.width >= 115 {
+				delHint += "  [↓] Стат"
+			}
+			s.DrawText(x+2, actionTop+2, delHint, FgRed, BgSurface, maxContentW, false, false, false)
+		} else {
+			s.DrawText(x+2, actionTop+1, "[e] Изм  [C] Цвет  [d] Удал", FgCyan, BgSurface, maxContentW, false, false, false)
 		}
 	}
 }
 
 func (a *App) renderStats(s *Screen, x, y, w, h int) {
-	borderCol := BorderFocus
-	title := "Статистика за период"
-	s.DrawBox(x, y, w, h, title, FgYellow, borderCol, BgSurface, true)
-
-	// Calculate statistics via unified core
-	stSummary := a.cachedStats
-	if stSummary.TotalEntries != len(a.sessions) {
-		stSummary = calendar.ComputeStats(a.sessions)
-		a.cachedStats = stSummary
+	isFocused := a.focusPanel == PanelStats || (a.width < 115 && a.activeTab == TabStats)
+	borderCol := BorderDim
+	if isFocused {
+		borderCol = BorderFocus
 	}
-	totalEntries := stSummary.TotalEntries
-	totalMin := stSummary.TotalMinutes
-	totalCash := stSummary.TotalCash
-	statusCounts := stSummary.StatusCounts
-	typeCounts := stSummary.TypeCounts
-	totalHours := stSummary.TotalHours
-	avgMin := int(stSummary.AvgMinutes)
 
-	pLabel := "Все записи"
+	pLabel := "Все"
 	switch a.periodMode {
 	case "today":
 		pLabel = "Сегодня"
 	case "week":
-		pLabel = "Эта неделя"
+		pLabel = "Неделя"
 	case "month":
-		pLabel = "Этот месяц"
+		pLabel = "Месяц"
 	case "custom":
-		pLabel = "Выбранный период"
+		pLabel = "Период"
 	}
 
-	curY := y + 2
-	s.DrawText(x+2, curY, fmt.Sprintf("Период:            %s", pLabel), FgWhite, BgSurface, w-4, true, false, false)
-	curY++
-	s.DrawText(x+2, curY, fmt.Sprintf("Всего записей:     %d шт.", totalEntries), FgWhite, BgSurface, w-4, true, false, false)
-	curY++
-	s.DrawText(x+2, curY, fmt.Sprintf("Общее время:       %.1f ч (%d мин)", totalHours, totalMin), FgCyan, BgSurface, w-4, true, false, false)
-	curY++
-	s.DrawText(x+2, curY, fmt.Sprintf("Среднее на запись: %d мин (%02d:%02d)", avgMin, avgMin/60, avgMin%60), FgDim, BgSurface, w-4, false, false, false)
-	curY++
-	// Cash is strictly a pure number!
-	cashFg := FgGreen
-	if totalCash < 0 {
-		cashFg = FgRed
-	}
-	s.DrawText(x+2, curY, fmt.Sprintf("Суммарный кэш:     %s", strconv.FormatFloat(totalCash, 'f', -1, 64)), cashFg, BgSurface, w-4, true, false, false)
-	curY += 2
+	title := fmt.Sprintf("Статистика [%s]", pLabel)
+	s.DrawBox(x, y, w, h, title, FgYellow, borderCol, BgSurface, isFocused)
 
-	// Status breakdown
-	s.DrawSectionDivider(x, curY, w, "Распределение по статусам", FgCyan, BorderDim, BgSurface)
-	curY++
+	stSummary := a.cachedStats
+	eff := a.svc.EffectiveConfig(a.cfg)
+	showDur := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldDuration)
+	showCash := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldCash)
+	showType := calendar.IsFieldVisible(eff.VisibleFields, calendar.FieldType)
 
-	statusOrder := []string{"Активно", "Завершено", "Запланировано", "В процессе", "Отменено"}
-	for _, st := range statusOrder {
-		c := statusCounts[st]
-		if c > 0 || totalEntries == 0 {
-			bText, bFg, _ := StatusBadge(st)
-			s.DrawText(x+2, curY, bText, bFg, BgSurface, 16, true, false, false)
-			s.DrawText(x+18, curY, fmt.Sprintf("%d записей", c), FgWhite, BgSurface, w-20, false, false, false)
-			curY++
-		}
-	}
-	for st, c := range statusCounts {
-		isDefault := false
-		for _, def := range statusOrder {
-			if def == st {
-				isDefault = true
-				break
-			}
-		}
-		if !isDefault && c > 0 {
-			bText, bFg, _ := StatusBadge(st)
-			s.DrawText(x+2, curY, bText, bFg, BgSurface, 16, true, false, false)
-			s.DrawText(x+18, curY, fmt.Sprintf("%d записей", c), FgWhite, BgSurface, w-20, false, false, false)
-			curY++
-		}
+	curY := y + 1
+	maxContentW := w - 4
+	if maxContentW < 10 {
+		maxContentW = 10
 	}
 
-	curY++
-	// Category breakdown
-	if len(typeCounts) > 0 && curY < y+h-4 {
-		s.DrawSectionDivider(x, curY, w, "Распределение по категориям", FgCyan, BorderDim, BgSurface)
+	// 1. Duration metric
+	if showDur && curY < y+h-1 {
+		s.DrawText(x+2, curY, "Время:", FgDim, BgSurface, 7, false, false, false)
+		durText := fmt.Sprintf("%.1f ч (%d мин)", stSummary.TotalHours, stSummary.TotalMinutes)
+		s.DrawText(x+10, curY, durText, FgCyan, BgSurface, maxContentW-8, true, false, false)
 		curY++
-		for tName, c := range typeCounts {
-			if curY >= y+h-3 {
-				break
+	}
+
+	// 2. Cash metric (strictly named 'Кэш')
+	if showCash && curY < y+h-1 {
+		s.DrawText(x+2, curY, "Кэш:", FgDim, BgSurface, 7, false, false, false)
+		cashStr := calendar.FormatCash(stSummary.TotalCash)
+		cashFg := FgGreen
+		if stSummary.TotalCash < 0 {
+			cashFg = FgRed
+		} else if stSummary.TotalCash == 0 {
+			cashFg = FgYellow
+		}
+		s.DrawText(x+10, curY, cashStr, cashFg, BgSurface, maxContentW-8, true, false, false)
+		curY++
+	}
+
+	// 3. Entries count & avg duration
+	if curY < y+h-1 {
+		s.DrawText(x+2, curY, "Записи:", FgDim, BgSurface, 7, false, false, false)
+		entriesText := fmt.Sprintf("%d шт.", stSummary.Count)
+		if stSummary.ExcludedCount > 0 {
+			entriesText = fmt.Sprintf("%d из %d шт.", stSummary.Count, stSummary.TotalEntries)
+		}
+		if showDur && stSummary.Count > 0 {
+			entriesText += fmt.Sprintf(" (ср. %d мин)", int(stSummary.AvgMinutes))
+		}
+		s.DrawText(x+10, curY, entriesText, FgWhite, BgSurface, maxContentW-8, false, false, false)
+		curY++
+	}
+
+	// 4. Uncounted in stats notice (interactive filter via [o])
+	if (stSummary.ExcludedCount > 0 || a.onlyUncounted) && curY < y+h-1 {
+		uncText := fmt.Sprintf("⚠ Не учтено: %d шт.  [o]", stSummary.ExcludedCount)
+		uncFg := FgOrange
+		if a.onlyUncounted {
+			uncText = fmt.Sprintf("★ Только не учтённые: %d [o]", len(a.sessions))
+		}
+		s.DrawText(x+2, curY, uncText, uncFg, BgSurface, maxContentW, true, false, false)
+		curY++
+	}
+
+	// 5. Category breakdown with progress bars
+	if showDur && showType && curY < y+h-2 {
+		type catStatItem struct {
+			name    string
+			minutes int
+			hours   float64
+			pct     int
+			count   int
+		}
+		var catItems []catStatItem
+		totalMins := stSummary.TotalMinutes
+		for t, mins := range stSummary.TypeMinutes {
+			pct := 0
+			if totalMins > 0 {
+				pct = int(float64(mins) / float64(totalMins) * 100.0)
 			}
-			s.DrawText(x+2, curY, fmt.Sprintf("• %s:", tName), FgMuted, BgSurface, 20, false, false, false)
-			s.DrawText(x+24, curY, fmt.Sprintf("%d записей", c), FgCyan, BgSurface, w-26, true, false, false)
-			curY++
+			tName := t
+			if strings.TrimSpace(tName) == "" {
+				tName = "(без типа)"
+			}
+			catItems = append(catItems, catStatItem{
+				name:    tName,
+				minutes: mins,
+				hours:   float64(mins) / 60.0,
+				pct:     pct,
+				count:   stSummary.TypeCounts[t],
+			})
+		}
+
+		// Sort categories by minutes descending (matches Web interface!)
+		sort.Slice(catItems, func(i, j int) bool {
+			if catItems[i].minutes != catItems[j].minutes {
+				return catItems[i].minutes > catItems[j].minutes
+			}
+			return catItems[i].name < catItems[j].name
+		})
+
+		divTitle := "Время по типам"
+		if len(catItems) > 0 {
+			divTitle = fmt.Sprintf("Время по типам (%d)", len(catItems))
+		}
+		s.DrawSectionDivider(x, curY, w, divTitle, FgCyan, BorderDim, BgSurface)
+		curY++
+
+		availRows := (y + h - 1) - curY
+		if len(catItems) == 0 {
+			if curY < y+h-1 {
+				s.DrawText(x+2, curY, "Нет данных", FgDim, BgSurface, maxContentW, false, false, false)
+				curY++
+			}
+		} else {
+			// Decide between 2-line mode (name + bar) or 1-line mode
+			useTwoLines := availRows >= 5 && (availRows >= len(catItems)*2 || availRows >= 6)
+
+			palette := []string{FgCyan, FgOrange, FgGreen, FgBlue, FgMagenta, FgYellow}
+
+			itemHeight := 1
+			if useTwoLines {
+				itemHeight = 2
+			}
+			maxVisible := availRows / itemHeight
+			if maxVisible < 1 {
+				maxVisible = 1
+			}
+			maxScroll := len(catItems) - maxVisible
+			if maxScroll < 0 {
+				maxScroll = 0
+			}
+			if a.statsScroll > maxScroll {
+				a.statsScroll = maxScroll
+			}
+			if a.statsScroll < 0 {
+				a.statsScroll = 0
+			}
+
+			startIdx := a.statsScroll
+			for idx := startIdx; idx < len(catItems); idx++ {
+				if curY >= y+h-1 {
+					break
+				}
+				it := catItems[idx]
+				col := palette[idx%len(palette)]
+
+				if useTwoLines {
+					if curY >= y+h-2 {
+						break
+					}
+					// Line 1: Type name (left), duration + percent (right)
+					rightStr := fmt.Sprintf("%.1f ч (%d%%)", it.hours, it.pct)
+					rightW := StringVisualWidth(rightStr)
+					nameW := maxContentW - rightW - 1
+					if nameW < 4 {
+						nameW = 4
+					}
+					s.DrawText(x+2, curY, it.name, FgWhite, BgSurface, nameW, true, false, false)
+					s.DrawText(x+w-2-rightW, curY, rightStr, FgMuted, BgSurface, rightW, false, false, false)
+					curY++
+
+					// Line 2: Progress track and fill
+					barW := maxContentW
+					fillW := 0
+					if it.pct > 0 {
+						fillW = int(float64(it.pct) * float64(barW) / 100.0)
+						if fillW == 0 && it.minutes > 0 {
+							fillW = 1
+						}
+						if fillW > barW {
+							fillW = barW
+						}
+					}
+					if fillW > 0 {
+						s.DrawText(x+2, curY, strings.Repeat("█", fillW), col, BgSurface, fillW, false, false, false)
+					}
+					if barW > fillW {
+						s.DrawText(x+2+fillW, curY, strings.Repeat("░", barW-fillW), BorderDim, BgSurface, barW-fillW, false, false, false)
+					}
+					curY++
+				} else {
+					// 1-line mode: Name  [████░░]  8.5ч 59%
+					rightStr := fmt.Sprintf("%.1fч %d%%", it.hours, it.pct)
+					rightW := StringVisualWidth(rightStr)
+					nameW := 10
+					if maxContentW < 24 {
+						nameW = 6
+					}
+					barW := maxContentW - nameW - rightW - 2
+					if barW < 4 {
+						barW = 4
+					}
+					s.DrawText(x+2, curY, it.name, FgWhite, BgSurface, nameW, false, false, false)
+					fillW := 0
+					if it.pct > 0 {
+						fillW = int(float64(it.pct) * float64(barW) / 100.0)
+						if fillW == 0 && it.minutes > 0 {
+							fillW = 1
+						}
+						if fillW > barW {
+							fillW = barW
+						}
+					}
+					barX := x + 2 + nameW + 1
+					if fillW > 0 {
+						s.DrawText(barX, curY, strings.Repeat("█", fillW), col, BgSurface, fillW, false, false, false)
+					}
+					if barW > fillW {
+						s.DrawText(barX+fillW, curY, strings.Repeat("░", barW-fillW), BorderDim, BgSurface, barW-fillW, false, false, false)
+					}
+					s.DrawText(x+w-2-rightW, curY, rightStr, FgMuted, BgSurface, rightW, false, false, false)
+					curY++
+				}
+			}
+
+			// If extra lines remain, show statuses distribution
+			if curY < y+h-4 {
+				s.DrawSectionDivider(x, curY, w, "Статусы", FgCyan, BorderDim, BgSurface)
+				curY++
+				statusOrder := []string{"Активно", "Завершено", "Запланировано", "В процессе", "Отменено"}
+				for _, st := range statusOrder {
+					if curY >= y+h-2 {
+						break
+					}
+					c := stSummary.StatusCounts[st]
+					if c > 0 {
+						cColor := ""
+						if a.cfg != nil {
+							cColor = a.cfg.GetStatusColor(st)
+						}
+						bText, bFg, _ := StatusBadgeWithColor(st, cColor)
+						s.DrawText(x+2, curY, bText, bFg, BgSurface, 14, true, false, false)
+						s.DrawText(x+16, curY, fmt.Sprintf("%d зап.", c), FgWhite, BgSurface, maxContentW-14, false, false, false)
+						curY++
+					}
+				}
+			}
 		}
 	}
 
-	// Hint at bottom
-	s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Esc] Вернуться к списку записей  [[ / ]] Листать разделы", FgDim, BgSurface)
+	// Hint when focused
+	if isFocused && curY <= y+h-2 {
+		hintStr := "[↑] Карточка  [o] Не учт."
+		if len(stSummary.TypeMinutes) > 3 {
+			hintStr = "[↑↓] Прокрутка  [o] Не учт."
+		}
+		s.DrawText(x+2, y+h-2, hintStr, FgDim, BgSurface, maxContentW, false, false, false)
+	}
 }
 
 type footerHintItem struct {
@@ -2619,7 +3918,9 @@ func (a *App) layoutFooter() (statusLines []string, hintLines [][]footerHintItem
 			{"[e/f]", "Правка"},
 			{"[d]", "Удалить"},
 			{"[m]", "Перенос"},
-			{"[u]", "Отмена"},
+			{"[u/#]", "Учёт"},
+			{"[C]", "Цвет"},
+			{"[z]", "Отмена"},
 			{"[x/X]", "CSV"},
 			{"[1-4/p]", "Период"},
 			{"[t]", "Категории"},
@@ -2643,7 +3944,9 @@ func (a *App) layoutFooter() (statusLines []string, hintLines [][]footerHintItem
 			{"[e/f]", "Правка"},
 			{"[d]", "Удалить"},
 			{"[m]", "Перенос"},
-			{"[u]", "Отмена"},
+			{"[u/#]", "Учёт"},
+			{"[C]", "Цвет"},
+			{"[z/Ctrl+Z]", "Отмена"},
 			{"[x/X]", "Эксп/Имп"},
 			{"[l]", "Сортировка"},
 			{"[Tab]", "Блок"},
@@ -2657,6 +3960,13 @@ func (a *App) layoutFooter() (statusLines []string, hintLines [][]footerHintItem
 			{"[?]", "Помощь"},
 			{"[q]", "Выход"},
 		}
+	}
+
+	if a.hasActiveFilters() {
+		hints = append([]struct {
+			key  string
+			desc string
+		}{{"[Esc]", "✕ Сброс"}}, hints...)
 	}
 
 	availW := a.width - 4

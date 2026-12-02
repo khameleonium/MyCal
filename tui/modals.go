@@ -25,6 +25,22 @@ type Modal interface {
 	HandleKey(k Key, app *App) bool // returns true if modal was closed or consumed
 }
 
+type ColorPreset struct {
+	Name string
+	Hex  string
+}
+
+var PresetColors = []ColorPreset{
+	{"Синий", "#3b82f6"},
+	{"Зелёный", "#22c55e"},
+	{"Жёлтый", "#eab308"},
+	{"Оранжевый", "#f97316"},
+	{"Красный", "#ef4444"},
+	{"Голубой", "#06b6d4"},
+	{"Фиолетовый", "#a855f7"},
+	{"Серый", "#64748b"},
+}
+
 // ----------------- STATUS PICKER MODAL -----------------
 
 type ModalStatusPicker struct {
@@ -33,6 +49,21 @@ type ModalStatusPicker struct {
 	targetID      string // empty if batch
 	isCustomInput bool
 	customInput   string
+
+	customFocused int // 0: Name, 1: Color
+	chosenColor   string
+	colorIdx      int // 0..7 (presets), 8 (custom hex), 9 (default)
+	isCustomHex   bool
+	customHex     string
+}
+
+func isPresetColor(hex string) bool {
+	for _, p := range PresetColors {
+		if strings.EqualFold(p.Hex, hex) {
+			return true
+		}
+	}
+	return false
 }
 
 func NewModalStatusPicker(customStatuses []string, currentStatus, targetID string) *ModalStatusPicker {
@@ -72,8 +103,8 @@ func NewModalStatusPicker(customStatuses []string, currentStatus, targetID strin
 
 func (m *ModalStatusPicker) Draw(s *Screen) {
 	if m.isCustomInput {
-		w := 44
-		h := 9
+		w := 48
+		h := 13
 		if w > s.Width-2 {
 			w = s.Width - 2
 		}
@@ -91,13 +122,47 @@ func (m *ModalStatusPicker) Draw(s *Screen) {
 
 		s.DimBackdrop(x, y, w, h)
 		s.DrawBox(x, y, w, h, "Новый статус", FgCyan, BorderBright, BgModal, true)
-		s.DrawText(x+2, y+2, "Введите название статуса:", FgMuted, BgModal, w-4, false, false, false)
 
-		s.Fill(x+2, y+4, w-4, 1, ' ', FgWhite, BgInput)
-		s.DrawBox(x+1, y+3, w-2, 3, "", FgDim, BorderFocus, BgInput, false)
-		s.DrawText(x+3, y+4, m.customInput+"█", FgWhite, BgInput, w-6, true, false, false)
+		nameFg := FgWhite
+		nameBg := BgInput
+		if m.customFocused != 0 {
+			nameFg = FgDim
+		}
+		s.DrawText(x+2, y+2, "1. Название статуса:", FgMuted, BgModal, w-4, false, false, false)
+		s.Fill(x+2, y+3, w-4, 1, ' ', nameFg, nameBg)
+		s.DrawBox(x+1, y+2, w-2, 3, "", FgDim, BorderFocus, BgInput, false)
+		drawFieldWithCursor(s, x+3, y+3, w-6, m.customInput, len([]rune(m.customInput)), m.customFocused == 0, nameFg, nameBg, FgBlack, BgCyan)
 
-		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Enter] Сохранить и применить  [Esc] Отмена", FgDim, BgModal)
+		s.DrawText(x+2, y+5, "2. Цвет статуса (палитра):", FgMuted, BgModal, w-4, false, false, false)
+		if m.isCustomHex {
+			s.Fill(x+2, y+6, w-4, 1, ' ', FgWhite, BgInput)
+			s.DrawBox(x+1, y+5, w-2, 3, "", FgDim, BorderFocus, BgInput, false)
+			s.DrawText(x+3, y+6, m.customHex+"█", FgWhite, BgInput, w-6, true, false, false)
+		} else {
+			curX := x + 2
+			for _, p := range PresetColors {
+				isSel := m.chosenColor == p.Hex
+				prefix := " "
+				if isSel {
+					prefix = "►"
+				}
+				swatch := fmt.Sprintf("%s%s■%s", prefix, HexToANSI(p.Hex), FgDim)
+				s.DrawText(curX, y+6, swatch, FgWhite, BgModal, 4, isSel, false, false)
+				curX += 4
+			}
+			hexSel := m.isCustomHex || (m.chosenColor != "" && !isPresetColor(m.chosenColor))
+			s.DrawText(curX, y+6, "[HEX]", FgCyan, BgModal, 5, hexSel, false, false)
+			curX += 6
+			noneSel := m.chosenColor == ""
+			s.DrawText(curX, y+6, "[нет]", FgDim, BgModal, 5, noneSel, false, false)
+		}
+
+		if m.customInput != "" {
+			badgeText, bFg, _ := StatusBadgeWithColor(m.customInput, m.chosenColor)
+			s.DrawText(x+2, y+8, "Превью: "+badgeText, bFg, BgModal, w-4, true, false, false)
+		}
+
+		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Tab] Поле  [1-8/9/0] Цвет  [Enter] Сохранить  [Esc] Отмена", FgDim, BgModal)
 		return
 	}
 
@@ -163,41 +228,128 @@ func (m *ModalStatusPicker) Draw(s *Screen) {
 	s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, hint, FgDim, BgModal)
 }
 
+func (m *ModalStatusPicker) saveStatusWithColor(app *App, statusName, color string) {
+	if app.cfg != nil {
+		app.cfg.AddCustomStatus(statusName)
+		if color != "" {
+			app.cfg.SetStatusColor(statusName, color)
+		}
+		app.persistConfig()
+	}
+	m.applyStatus(app, statusName)
+	app.activeModal = nil
+}
+
 func (m *ModalStatusPicker) HandleKey(k Key, app *App) bool {
 	if m.isCustomInput {
+		if m.isCustomHex {
+			switch {
+			case k.Type == KeyEsc:
+				m.isCustomHex = false
+				return true
+			case k.Type == KeyEnter:
+				hex := strings.TrimSpace(m.customHex)
+				if hex != "" && !strings.HasPrefix(hex, "#") {
+					hex = "#" + hex
+				}
+				m.chosenColor = hex
+				m.isCustomHex = false
+				val := strings.TrimSpace(m.customInput)
+				if val != "" {
+					m.saveStatusWithColor(app, val, m.chosenColor)
+					app.activeModal = nil
+				}
+				return true
+			case k.Type == KeyBackspace:
+				if len(m.customHex) > 0 {
+					runes := []rune(m.customHex)
+					m.customHex = string(runes[:len(runes)-1])
+				}
+				return true
+			case k.Type == KeyRune:
+				m.customHex += string(k.Rune)
+				return true
+			}
+			return true
+		}
+
 		switch {
 		case k.Type == KeyEsc:
 			m.isCustomInput = false
 			return true
 
+		case k.Type == KeyTab || k.Type == KeyDown:
+			m.customFocused = (m.customFocused + 1) % 2
+			return true
+
+		case k.Type == KeyBackTab || k.Type == KeyUp:
+			m.customFocused = (m.customFocused + 1) % 2
+			return true
+
 		case k.Type == KeyEnter:
 			val := strings.TrimSpace(m.customInput)
 			if val != "" {
-				if app.cfg != nil {
-					app.cfg.AddCustomStatus(val)
-					app.persistConfig()
-				}
-				m.applyStatus(app, val)
+				m.saveStatusWithColor(app, val, m.chosenColor)
 				app.activeModal = nil
 			} else {
 				m.isCustomInput = false
 			}
 			return true
 
-		case k.Type == KeyBackspace:
-			if len(m.customInput) > 0 {
-				runes := []rune(m.customInput)
-				m.customInput = string(runes[:len(runes)-1])
+		case m.customFocused == 0:
+			switch k.Type {
+			case KeyBackspace:
+				if len(m.customInput) > 0 {
+					runes := []rune(m.customInput)
+					m.customInput = string(runes[:len(runes)-1])
+				}
+				return true
+			case KeySpace:
+				m.customInput += " "
+				return true
+			case KeyRune:
+				m.customInput += string(k.Rune)
+				return true
 			}
-			return true
 
-		case k.Type == KeySpace:
-			m.customInput += " "
-			return true
-
-		case k.Type == KeyRune:
-			m.customInput += string(k.Rune)
-			return true
+		case m.customFocused == 1:
+			switch {
+			case k.Type == KeyRune && k.Rune >= '1' && k.Rune <= rune('0'+len(PresetColors)):
+				idx := int(k.Rune - '1')
+				m.chosenColor = PresetColors[idx].Hex
+				return true
+			case k.Matches('9', '9'):
+				m.isCustomHex = true
+				m.customHex = "#"
+				return true
+			case k.Matches('0', '0'):
+				m.chosenColor = ""
+				return true
+			case k.Type == KeyLeft:
+				if m.colorIdx > 0 {
+					m.colorIdx--
+				} else {
+					m.colorIdx = len(PresetColors) + 1
+				}
+				if m.colorIdx < len(PresetColors) {
+					m.chosenColor = PresetColors[m.colorIdx].Hex
+				} else {
+					m.chosenColor = ""
+				}
+				return true
+			case k.Type == KeyRight:
+				if m.colorIdx < len(PresetColors)+1 {
+					m.colorIdx++
+				} else {
+					m.colorIdx = 0
+				}
+				if m.colorIdx < len(PresetColors) {
+					m.chosenColor = PresetColors[m.colorIdx].Hex
+				} else {
+					m.chosenColor = ""
+				}
+				return true
+			}
 		}
 		return true
 	}
@@ -314,13 +466,274 @@ func (m *ModalStatusPicker) applyStatus(app *App, status string) {
 	app.reloadSessions()
 }
 
+// ----------------- COLOR PICKER MODAL [C] -----------------
+
+type ModalColorPicker struct {
+	targetID     string // empty if batch
+	currentColor string
+	selected     int
+	isCustomHex  bool
+	customHex    string
+}
+
+func NewModalColorPicker(currentColor, targetID string) *ModalColorPicker {
+	sel := 0
+	for i, p := range PresetColors {
+		if strings.EqualFold(p.Hex, currentColor) {
+			sel = i
+			break
+		}
+	}
+	return &ModalColorPicker{
+		targetID:     targetID,
+		currentColor: currentColor,
+		selected:     sel,
+	}
+}
+
+func (m *ModalColorPicker) Draw(s *Screen) {
+	w := 46
+	h := len(PresetColors) + 8
+	if w > s.Width-2 {
+		w = s.Width - 2
+	}
+	if h > s.Height-2 {
+		h = s.Height - 2
+	}
+	x := (s.Width - w) / 2
+	y := (s.Height - h) / 2
+	if x < 1 {
+		x = 1
+	}
+	if y < 1 {
+		y = 1
+	}
+
+	s.DimBackdrop(x, y, w, h)
+	title := "Цвет подсветки записи"
+	if m.targetID == "" {
+		title = "Цвет подсветки для группы"
+	}
+	s.DrawBox(x, y, w, h, title, FgYellow, BorderBright, BgModal, true)
+
+	if m.isCustomHex {
+		s.DrawText(x+2, y+2, "Введите HEX цвет (#RRGGBB):", FgMuted, BgModal, w-4, false, false, false)
+		s.Fill(x+2, y+4, w-4, 1, ' ', FgWhite, BgInput)
+		s.DrawBox(x+1, y+3, w-2, 3, "", FgDim, BorderFocus, BgInput, false)
+		s.DrawText(x+3, y+4, m.customHex+"█", FgWhite, BgInput, w-6, true, false, false)
+		s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Enter] Сохранить цвет  [Esc] Назад к палитре", FgDim, BgModal)
+		return
+	}
+
+	s.DrawText(x+2, y+1, "Выберите цвет подсветки:", FgMuted, BgModal, w-4, false, false, false)
+	for i, p := range PresetColors {
+		rowY := y + 3 + i
+		isCur := i == m.selected
+		bg := BgModal
+		fg := FgMain
+		prefix := "  "
+		if isCur {
+			bg = BgSelected
+			fg = FgWhite
+			prefix = "► "
+		}
+		s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+		swatch := HexToANSI(p.Hex) + "■ " + fg
+		line := fmt.Sprintf("%s[%d] %s%s (%s)", prefix, i+1, swatch, p.Name, p.Hex)
+		s.DrawText(x+2, rowY, line, fg, bg, w-4, isCur, false, false)
+	}
+
+	// Option: Custom HEX
+	hexIdx := len(PresetColors)
+	rowHexY := y + 3 + hexIdx
+	isCurHex := m.selected == hexIdx
+	bgHex := BgModal
+	fgHex := FgCyan
+	prefixHex := "  "
+	if isCurHex {
+		bgHex = BgSelected
+		fgHex = FgWhite
+		prefixHex = "► "
+	}
+	s.Fill(x+2, rowHexY, w-4, 1, ' ', fgHex, bgHex)
+	s.DrawText(x+2, rowHexY, fmt.Sprintf("%s[9] Свой HEX цвет (#xxxxxx)...", prefixHex), fgHex, bgHex, w-4, isCurHex, false, false)
+
+	// Option: Clear / none
+	clearIdx := len(PresetColors) + 1
+	rowClearY := y + 3 + clearIdx
+	isCurClear := m.selected == clearIdx
+	bgClear := BgModal
+	fgClear := FgDim
+	prefixClear := "  "
+	if isCurClear {
+		bgClear = BgSelected
+		fgClear = FgWhite
+		prefixClear = "► "
+	}
+	s.Fill(x+2, rowClearY, w-4, 1, ' ', fgClear, bgClear)
+	s.DrawText(x+2, rowClearY, fmt.Sprintf("%s[0] Без подсветки (сбросить)", prefixClear), fgClear, bgClear, w-4, isCurClear, false, false)
+
+	s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[↑↓/1-9/0] Выбор  [Enter] Применить  [Esc] Отмена", FgDim, BgModal)
+}
+
+func (m *ModalColorPicker) HandleKey(k Key, app *App) bool {
+	if m.isCustomHex {
+		switch {
+		case k.Type == KeyEsc:
+			m.isCustomHex = false
+			return true
+		case k.Type == KeyEnter:
+			hex := strings.TrimSpace(m.customHex)
+			if hex != "" && !strings.HasPrefix(hex, "#") {
+				hex = "#" + hex
+			}
+			m.applyColor(app, hex)
+			app.activeModal = nil
+			return true
+		case k.Type == KeyBackspace:
+			if len(m.customHex) > 0 {
+				runes := []rune(m.customHex)
+				m.customHex = string(runes[:len(runes)-1])
+			}
+			return true
+		case k.Type == KeyRune:
+			m.customHex += string(k.Rune)
+			return true
+		}
+		return true
+	}
+
+	totalOpts := len(PresetColors) + 2
+	switch {
+	case k.Type == KeyEsc:
+		app.activeModal = nil
+		return true
+	case k.Type == KeyUp || k.Matches('k', 'л'):
+		if m.selected > 0 {
+			m.selected--
+		} else {
+			m.selected = totalOpts - 1
+		}
+		return true
+	case k.Type == KeyDown || k.Matches('j', 'о'):
+		if m.selected < totalOpts-1 {
+			m.selected++
+		} else {
+			m.selected = 0
+		}
+		return true
+	case k.Type == KeyRune && k.Rune >= '1' && k.Rune <= rune('0'+len(PresetColors)):
+		idx := int(k.Rune - '1')
+		m.applyColor(app, PresetColors[idx].Hex)
+		app.activeModal = nil
+		return true
+	case k.Matches('9', '9'):
+		m.isCustomHex = true
+		m.customHex = "#"
+		return true
+	case k.Matches('0', '0'):
+		m.applyColor(app, "")
+		app.activeModal = nil
+		return true
+	case k.Type == KeyEnter:
+		if m.selected < len(PresetColors) {
+			m.applyColor(app, PresetColors[m.selected].Hex)
+			app.activeModal = nil
+		} else if m.selected == len(PresetColors) {
+			m.isCustomHex = true
+			m.customHex = "#"
+		} else {
+			m.applyColor(app, "")
+			app.activeModal = nil
+		}
+		return true
+	}
+	return false
+}
+
+func (m *ModalColorPicker) applyColor(app *App, color string) {
+	patch := calendar.Patch{
+		Color: &color,
+	}
+	if m.targetID != "" {
+		_ = app.svc.Update(m.targetID, patch)
+		if err := app.svc.Save(app.ctx); err != nil {
+			app.setStatusMsg("⚠ Ошибка сохранения: " + err.Error())
+		} else {
+			app.lastDataMod = app.svc.DataFilesModTime()
+			if color != "" {
+				app.setStatusMsg("Цвет подсветки записи установлен: " + color)
+			} else {
+				app.setStatusMsg("Цвет подсветки записи сброшен")
+			}
+		}
+	} else if len(app.selectedIDs) > 0 {
+		app.svc.BeginUndoTx("групповая смена цвета записи")
+		count := 0
+		for id := range app.selectedIDs {
+			if err := app.svc.Update(id, patch); err == nil {
+				count++
+			}
+		}
+		app.svc.EndUndoTx()
+		if err := app.svc.Save(app.ctx); err != nil {
+			app.setStatusMsg("⚠ Ошибка сохранения: " + err.Error())
+		} else {
+			app.lastDataMod = app.svc.DataFilesModTime()
+			app.setStatusMsg(fmt.Sprintf("Цвет подсветки обновлён для %d записей", count))
+		}
+	}
+	app.reloadSessions()
+}
+
 // ----------------- QUICK FIELD EDIT MODAL -----------------
+
+// drawFieldWithCursor renders text with a highlighted cursor at cursorPos.
+func drawFieldWithCursor(s *Screen, x, y, maxW int, text string, cursorPos int, isFocused bool, fg, bg, curFg, curBg string) {
+	if !isFocused {
+		s.DrawText(x, y, text, fg, bg, maxW, false, false, false)
+		return
+	}
+	runes := []rune(text)
+	if cursorPos < 0 {
+		cursorPos = 0
+	}
+	if cursorPos > len(runes) {
+		cursorPos = len(runes)
+	}
+
+	curX := x
+	limitX := x + maxW
+
+	for i := 0; i < len(runes); i++ {
+		if curX >= limitX {
+			break
+		}
+		r := runes[i]
+		rw := RuneVisualWidth(r)
+		if curX+rw > limitX {
+			break
+		}
+
+		if i == cursorPos {
+			s.DrawText(curX, y, string(r), curFg, curBg, rw, true, false, false)
+		} else {
+			s.DrawText(curX, y, string(r), fg, bg, rw, false, false, false)
+		}
+		curX += rw
+	}
+
+	if cursorPos == len(runes) && curX < limitX {
+		s.DrawText(curX, y, "█", FgCyan, bg, 1, true, false, false)
+	}
+}
 
 type ModalQuickEditField struct {
 	fields    []string
 	selected  int
 	stepInput bool // false: choosing field, true: typing value
 	value     string
+	cursorPos int
 	targetID  string
 
 	pickerOpen   bool
@@ -342,6 +755,8 @@ func NewModalQuickEditField(targetID string) *ModalQuickEditField {
 			"Длительность (мин)",
 			"Дата (ДД-ММ-ГГГГ)",
 			"Комментарий / Заметки",
+			"Учитывать в статистике",
+			"Цвет записи",
 		},
 		selected:  0,
 		targetID:  targetID,
@@ -399,9 +814,8 @@ func (m *ModalQuickEditField) Draw(s *Screen) {
 		// Input box
 		s.Fill(x+2, y+6, w-4, 1, ' ', FgWhite, BgInput)
 		s.DrawBox(x+1, y+5, w-2, 3, "", FgDim, BorderFocus, BgInput, false)
-		inputDisplay := m.value + "█"
-		s.DrawText(x+3, y+6, inputDisplay, FgWhite, BgInput, w-6, true, false, false)
-		canHaveDropdown := m.selected == 0 || m.selected == 2 || m.selected == 3 || m.selected == 4
+		drawFieldWithCursor(s, x+3, y+6, w-6, m.value, m.cursorPos, true, FgWhite, BgInput, FgBlack, BgCyan)
+		canHaveDropdown := m.selected == 0 || m.selected == 2 || m.selected == 3 || m.selected == 4 || m.selected == 8 || m.selected == 9
 		if canHaveDropdown && !m.pickerOpen && w > 20 {
 			s.DrawText(x+w-12, y+6, "[→ список]", FgCyan, BgInput, 10, true, false, false)
 		}
@@ -538,7 +952,22 @@ func (m *ModalQuickEditField) HandleKey(k Key, app *App) bool {
 				return true
 			case k.Type == KeyEnter || k.Type == KeySpace:
 				if m.pickerIdx >= 0 && m.pickerIdx < len(m.pickerList) {
-					m.value = m.pickerList[m.pickerIdx]
+					if m.pickerField == 8 {
+						if m.pickerIdx == 0 {
+							m.value = "да"
+						} else {
+							m.value = "нет"
+						}
+					} else if m.pickerField == 9 {
+						if m.pickerIdx < len(PresetColors) {
+							m.value = PresetColors[m.pickerIdx].Hex
+						} else {
+							m.value = ""
+						}
+					} else {
+						m.value = m.pickerList[m.pickerIdx]
+					}
+					m.cursorPos = len([]rune(m.value))
 				}
 				m.pickerOpen = false
 				return true
@@ -550,7 +979,23 @@ func (m *ModalQuickEditField) HandleKey(k Key, app *App) bool {
 		case KeyEsc:
 			m.stepInput = false
 			return true
+		case KeyLeft:
+			if m.cursorPos > 0 {
+				m.cursorPos--
+			}
+			return true
+		case KeyHome:
+			m.cursorPos = 0
+			return true
+		case KeyEnd:
+			m.cursorPos = len([]rune(m.value))
+			return true
 		case KeyRight, KeyF2:
+			runes := []rune(m.value)
+			if m.cursorPos < len(runes) && k.Type == KeyRight {
+				m.cursorPos++
+				return true
+			}
 			if m.selected == 0 {
 				m.openNamePicker(app)
 				return true
@@ -563,22 +1008,39 @@ func (m *ModalQuickEditField) HandleKey(k Key, app *App) bool {
 			} else if m.selected == 4 {
 				m.openTimePicker()
 				return true
+			} else if m.selected == 8 {
+				m.openStatsPicker()
+				return true
+			} else if m.selected == 9 {
+				m.openColorPicker()
+				return true
 			}
 		case KeyEnter:
 			m.applyValue(app)
 			app.activeModal = nil
 			return true
 		case KeyBackspace:
-			if len(m.value) > 0 {
-				runes := []rune(m.value)
-				m.value = string(runes[:len(runes)-1])
+			runes := []rune(m.value)
+			if m.cursorPos > 0 && len(runes) > 0 {
+				m.value = string(append(runes[:m.cursorPos-1], runes[m.cursorPos:]...))
+				m.cursorPos--
+			}
+			return true
+		case KeyDelete:
+			runes := []rune(m.value)
+			if m.cursorPos < len(runes) {
+				m.value = string(append(runes[:m.cursorPos], runes[m.cursorPos+1:]...))
 			}
 			return true
 		case KeySpace:
-			m.value += " "
+			runes := []rune(m.value)
+			m.value = string(append(runes[:m.cursorPos], append([]rune{' '}, runes[m.cursorPos:]...)...))
+			m.cursorPos++
 			return true
 		case KeyRune:
-			m.value += string(k.Rune)
+			runes := []rune(m.value)
+			m.value = string(append(runes[:m.cursorPos], append([]rune{k.Rune}, runes[m.cursorPos:]...)...))
+			m.cursorPos++
 			return true
 		}
 	}
@@ -711,6 +1173,38 @@ func (m *ModalQuickEditField) openNamePicker(app *App) {
 	}
 }
 
+func (m *ModalQuickEditField) openStatsPicker() {
+	m.pickerList = []string{"да (учитывать в статистике)", "нет (исключить из статистики)"}
+	m.pickerTitle = " Учёт в статистике [Enter] "
+	m.pickerField = 8
+	m.pickerOpen = true
+	m.pickerScroll = 0
+	m.pickerIdx = 0
+	if strings.HasPrefix(strings.ToLower(m.value), "н") {
+		m.pickerIdx = 1
+	}
+}
+
+func (m *ModalQuickEditField) openColorPicker() {
+	var list []string
+	for _, p := range PresetColors {
+		list = append(list, p.Hex+" ("+p.Name+")")
+	}
+	list = append(list, "без подсветки")
+	m.pickerList = list
+	m.pickerTitle = " Цвет подсветки [Enter] "
+	m.pickerField = 9
+	m.pickerOpen = true
+	m.pickerScroll = 0
+	m.pickerIdx = 0
+	for i, it := range m.pickerList {
+		if strings.HasPrefix(it, m.value) && m.value != "" {
+			m.pickerIdx = i
+			break
+		}
+	}
+}
+
 func (m *ModalQuickEditField) initValue(app *App) {
 	if m.targetID != "" {
 		if sess, ok := app.svc.ByID(m.targetID); ok {
@@ -731,11 +1225,21 @@ func (m *ModalQuickEditField) initValue(app *App) {
 				m.value = sess.Date()
 			case 7: // Заметки
 				m.value = sess.Notes
+			case 8: // Учитывать в статистике
+				if sess.NoStats {
+					m.value = "нет"
+				} else {
+					m.value = "да"
+				}
+			case 9: // Цвет записи
+				m.value = sess.Color
 			}
+			m.cursorPos = len([]rune(m.value))
 			return
 		}
 	}
 	m.value = ""
+	m.cursorPos = 0
 }
 
 func (m *ModalQuickEditField) applyValue(app *App) {
@@ -782,6 +1286,18 @@ func (m *ModalQuickEditField) applyValue(app *App) {
 		}
 	case 7: // Notes
 		patch.Notes = &val
+	case 8: // NoStats
+		lower := strings.ToLower(val)
+		noStats := (strings.HasPrefix(lower, "н") || lower == "no" || lower == "false" || lower == "0" || lower == "-")
+		patch.NoStats = &noStats
+	case 9: // Color
+		col := strings.TrimSpace(val)
+		if col == "без подсветки" || col == "-" || col == "0" {
+			col = ""
+		} else if col != "" && !strings.HasPrefix(col, "#") {
+			col = "#" + col
+		}
+		patch.Color = &col
 	}
 
 	if m.targetID != "" {
@@ -844,19 +1360,25 @@ func (m *ModalQuickEditField) applyValue(app *App) {
 // ----------------- FULL SESSION FORM MODAL (Add / Edit) -----------------
 
 type ModalSessionForm struct {
-	isEdit    bool
-	targetID  string
-	dateStr   string
-	timeStr   string
-	name      string
-	typeStr   string
-	durStr    string
-	cashStr   string
-	status    string
-	notes     string
-	repeatStr string // "none", "d", "w", "m"
-	fieldIdx  int    // 0..8
-	appRef    *App
+	isEdit         bool
+	targetID       string
+	dateStr        string
+	timeStr        string
+	name           string
+	typeStr        string
+	durStr         string
+	cashStr        string
+	status         string
+	notes          string
+	noStats        bool
+	color          string
+	repeatStr      string // "none", "d", "w", "m"
+	repeatDays     []int
+	repeatUntilStr string
+	cursorPos      int
+	fieldIdx       int // 0..8
+	lastFieldIdx   int
+	appRef         *App
 
 	isSeries    bool
 	seriesID    string
@@ -868,6 +1390,160 @@ type ModalSessionForm struct {
 	pickerScroll int
 	pickerList   []string
 	pickerTitle  string
+}
+
+func (m *ModalSessionForm) hasRepeatOrScopeField() bool {
+	return !m.isEdit || m.isSeries
+}
+
+func (m *ModalSessionForm) colorFieldIdx() int {
+	if m.hasRepeatOrScopeField() {
+		return 9
+	}
+	return 8
+}
+
+func (m *ModalSessionForm) getFieldText(idx int) string {
+	switch idx {
+	case 0:
+		return m.dateStr
+	case 1:
+		return m.timeStr
+	case 2:
+		return m.name
+	case 3:
+		return m.typeStr
+	case 4:
+		return m.durStr
+	case 5:
+		return m.cashStr
+	case 6:
+		return m.status
+	case 7:
+		return m.notes
+	case 8:
+		if m.hasRepeatOrScopeField() {
+			if !m.isEdit {
+				return m.repeatStr
+			}
+			return m.seriesScope
+		}
+		return m.color
+	case 9:
+		if m.hasRepeatOrScopeField() {
+			return m.color
+		}
+	}
+	return ""
+}
+
+func (m *ModalSessionForm) setFieldText(idx int, val string) {
+	switch idx {
+	case 0:
+		m.dateStr = val
+	case 1:
+		m.timeStr = val
+	case 2:
+		m.name = val
+	case 3:
+		m.typeStr = val
+	case 4:
+		m.durStr = val
+	case 5:
+		m.cashStr = val
+	case 6:
+		m.status = val
+	case 7:
+		m.notes = val
+	case 8:
+		if m.hasRepeatOrScopeField() {
+			if !m.isEdit {
+				m.repeatStr = val
+			} else {
+				m.seriesScope = val
+			}
+		} else {
+			m.color = val
+		}
+	case 9:
+		if m.hasRepeatOrScopeField() {
+			m.color = val
+		}
+	}
+}
+
+func (m *ModalSessionForm) switchField(newIdx int) {
+	m.fieldIdx = newIdx
+	m.lastFieldIdx = newIdx
+	m.cursorPos = len([]rune(m.getFieldText(newIdx)))
+}
+
+func (m *ModalSessionForm) backspaceAtCursor() {
+	if m.fieldIdx == 8 {
+		if !m.isEdit {
+			m.repeatStr = "none"
+			m.repeatDays = nil
+			m.repeatUntilStr = ""
+		}
+		return
+	}
+	txt := m.getFieldText(m.fieldIdx)
+	runes := []rune(txt)
+	if m.cursorPos > 0 && len(runes) > 0 {
+		newVal := string(append(runes[:m.cursorPos-1], runes[m.cursorPos:]...))
+		m.setFieldText(m.fieldIdx, newVal)
+		m.cursorPos--
+	}
+}
+
+func (m *ModalSessionForm) deleteAtCursor() {
+	txt := m.getFieldText(m.fieldIdx)
+	runes := []rune(txt)
+	if m.cursorPos < len(runes) {
+		newVal := string(append(runes[:m.cursorPos], runes[m.cursorPos+1:]...))
+		m.setFieldText(m.fieldIdx, newVal)
+	}
+}
+
+func (m *ModalSessionForm) insertRuneAtCursor(r rune) {
+	switch m.fieldIdx {
+	case 4: // Duration: digits only
+		if r < '0' || r > '9' {
+			return
+		}
+	case 5: // Cash: digits, dot, comma, minus
+		if (r < '0' || r > '9') && r != '.' && r != ',' && r != '-' {
+			return
+		}
+		if r == ',' {
+			r = '.'
+		}
+	case 6: // Status: cycle on space/s
+		if r == ' ' || r == 's' || r == 'ы' {
+			m.cycleStatus(m.appRef)
+			m.cursorPos = len([]rune(m.status))
+			return
+		}
+	case 8: // Repeat: cycle on space
+		if !m.isEdit {
+			m.cycleRepeat()
+		} else if m.isSeries {
+			m.cycleSeriesScope()
+		}
+		return
+	}
+
+	txt := m.getFieldText(m.fieldIdx)
+	runes := []rune(txt)
+	if m.cursorPos < 0 {
+		m.cursorPos = 0
+	}
+	if m.cursorPos > len(runes) {
+		m.cursorPos = len(runes)
+	}
+	newRunes := append(runes[:m.cursorPos], append([]rune{r}, runes[m.cursorPos:]...)...)
+	m.setFieldText(m.fieldIdx, string(newRunes))
+	m.cursorPos++
 }
 
 func NewModalSessionForm(sess *models.Session, initialDate string) *ModalSessionForm {
@@ -887,11 +1563,15 @@ func NewModalSessionForm(sess *models.Session, initialDate string) *ModalSession
 			cashStr:     strconv.FormatFloat(sess.Cash, 'f', -1, 64),
 			status:      calendar.FormatStatusDisplay(sess.Status),
 			notes:       sess.Notes,
+			noStats:     sess.NoStats,
+			color:       sess.Color,
 			repeatStr:   "none",
 			isSeries:    sess.IsRepeat(),
 			seriesID:    sess.SeriesID,
 			seriesScope: calendar.SeriesScopeSingle,
-			fieldIdx:    2, // focus name by default
+			fieldIdx:     2, // focus name by default
+			lastFieldIdx: 2,
+			cursorPos:    len([]rune(sess.Name)),
 		}
 	}
 
@@ -906,17 +1586,19 @@ func NewModalSessionForm(sess *models.Session, initialDate string) *ModalSession
 	}
 
 	return &ModalSessionForm{
-		isEdit:    false,
-		dateStr:   dStr,
-		timeStr:   "10:00",
-		name:      "",
-		typeStr:   "Стрельба из лука",
-		durStr:    "60",
-		cashStr:   "0.0",
-		status:    "Активно",
-		notes:     "",
-		repeatStr: "none",
-		fieldIdx:  2,
+		isEdit:       false,
+		dateStr:      dStr,
+		timeStr:      "10:00",
+		name:         "",
+		typeStr:      "Стрельба из лука",
+		durStr:       "60",
+		cashStr:      "0.0",
+		status:       "Активно",
+		notes:        "",
+		repeatStr:    "none",
+		fieldIdx:     2,
+		lastFieldIdx: 2,
+		cursorPos:    0,
 	}
 }
 
@@ -941,8 +1623,11 @@ func NewModalCloneSessionForm(sess *models.Session, initialDate string) *ModalSe
 		cashStr:   strconv.FormatFloat(sess.Cash, 'f', -1, 64),
 		status:    calendar.FormatStatusDisplay(sess.Status),
 		notes:     sess.Notes,
+		noStats:   sess.NoStats,
+		color:     sess.Color,
 		repeatStr: "none",
 		fieldIdx:  0, // focus date so user can adjust date or press Enter immediately
+		cursorPos: len([]rune(dStr)),
 	}
 }
 
@@ -970,12 +1655,31 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 	}
 	if !m.isEdit {
 		repLabel := "Без повтора"
-		if m.repeatStr == "d" {
+		if len(m.repeatDays) > 0 {
+			dayNames := map[int]string{1: "Пн", 2: "Вт", 3: "Ср", 4: "Чт", 5: "Пт", 6: "Сб", 7: "Вс"}
+			var names []string
+			for _, d := range m.repeatDays {
+				names = append(names, dayNames[d])
+			}
+			repLabel = fmt.Sprintf("Дни: %s", strings.Join(names, ","))
+			if m.repeatUntilStr == "year_end" {
+				repLabel += " (до 31.12)"
+			}
+		} else if m.repeatStr == "d" {
 			repLabel = "Каждый день"
+			if m.repeatUntilStr == "year_end" {
+				repLabel += " (до 31.12)"
+			}
 		} else if m.repeatStr == "w" {
 			repLabel = "Каждую неделю"
+			if m.repeatUntilStr == "year_end" {
+				repLabel += " (до 31.12)"
+			}
 		} else if m.repeatStr == "m" {
 			repLabel = "Каждый месяц"
+			if m.repeatUntilStr == "year_end" {
+				repLabel += " (до 31.12)"
+			}
 		}
 		fields = append(fields, struct {
 			label string
@@ -994,6 +1698,19 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 		}{"9. Область серии:     ", scopeLabel})
 	}
 
+	colorNum := "9"
+	if m.hasRepeatOrScopeField() {
+		colorNum = "10"
+	}
+	colorDisplay := m.color
+	if colorDisplay == "" && m.fieldIdx != m.colorFieldIdx() {
+		colorDisplay = "без подсветки"
+	}
+	fields = append(fields, struct {
+		label string
+		val   string
+	}{colorNum + ". Цвет подсветки:     ", colorDisplay})
+
 	if w < 54 {
 		fields[0].label = "1. Дата:"
 		fields[1].label = "2. Время:"
@@ -1003,12 +1720,15 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 		fields[5].label = "6. Кэш:"
 		fields[6].label = "7. Статус:"
 		fields[7].label = "8. Заметки:"
-		if len(fields) > 8 {
+		if m.hasRepeatOrScopeField() {
 			if !m.isEdit {
 				fields[8].label = "9. Повтор:"
 			} else {
 				fields[8].label = "9. Серия:"
 			}
+			fields[9].label = "10. Цвет:"
+		} else {
+			fields[8].label = "9. Цвет:"
 		}
 	}
 
@@ -1071,17 +1791,21 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 		valFg := FgWhite
 		s.Fill(valBoxX, rowY, valBoxW, 1, ' ', valFg, valBg)
 
-		txt := f.val
-		if isCur {
-			txt += "█"
+		drawFieldWithCursor(s, valBoxX+1, rowY, valBoxW-2, f.val, m.cursorPos, isCur, valFg, valBg, FgBlack, BgCyan)
+
+		if i == m.colorFieldIdx() && m.color != "" {
+			swatchX := valBoxX + valBoxW - 6
+			if !isCur || m.pickerOpen {
+				swatchX = valBoxX + valBoxW - 3
+			}
+			if swatchX > valBoxX+1 {
+				s.DrawText(swatchX, rowY, "██", HexToANSI(m.color), valBg, 2, false, false, false)
+			}
 		}
-		s.DrawText(valBoxX+1, rowY, txt, valFg, valBg, valBoxW-2, isCur, false, false)
 
 		hasDropdown := false
 		switch i {
-		case 1, 2, 3, 6:
-			hasDropdown = true
-		case 8:
+		case 1, 2, 3, 6, 8, 9:
 			hasDropdown = true
 		}
 
@@ -1106,6 +1830,8 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Ввод текста] Свой тип  [→] Список  [Tab] Далее  [Enter] Сохранить", FgDim, BgModal)
 		case 6:
 			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Ввод текста] Свой статус  [Space] След.  [→] Список  [Tab] Далее  [Enter] Сохранить", FgDim, BgModal)
+		case m.colorFieldIdx():
+			s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Ввод HEX] #RRGGBB  [→/Space] Палитра  [Tab] Далее  [Enter] Сохранить", FgDim, BgModal)
 		case 8:
 			if !m.isEdit {
 				s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Tab] Поля  [→/Space] Выбрать повтор  [Enter] Сохранить  [Esc] Отмена", FgDim, BgModal)
@@ -1170,6 +1896,15 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 			if m.pickerField == 6 { // Status
 				badgeText, bFg, _ := StatusBadge(item)
 				s.DrawText(popX+1, itemY, prefix+badgeText, bFg, bg, popW-2, isSel, false, false)
+			} else if m.pickerField == m.colorFieldIdx() {
+				if itemIdx > 0 && itemIdx-1 < len(PresetColors) {
+					p := PresetColors[itemIdx-1]
+					s.DrawText(popX+1, itemY, prefix, fg, bg, 2, isSel, false, false)
+					s.DrawText(popX+3, itemY, "■ ", HexToANSI(p.Hex), bg, 2, false, false, false)
+					s.DrawText(popX+5, itemY, item, fg, bg, popW-6, isSel, false, false)
+				} else {
+					s.DrawText(popX+1, itemY, prefix+item, fg, bg, popW-2, isSel, false, false)
+				}
 			} else {
 				s.DrawText(popX+1, itemY, prefix+item, fg, bg, popW-2, isSel, false, false)
 			}
@@ -1179,10 +1914,7 @@ func (m *ModalSessionForm) Draw(s *Screen) {
 
 func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 	m.appRef = app
-	maxField := 7
-	if !m.isEdit || m.isSeries {
-		maxField = 8
-	}
+	maxField := m.colorFieldIdx()
 
 	if m.pickerOpen {
 		switch {
@@ -1245,11 +1977,67 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 					m.typeStr = val
 				case 6:
 					m.status = val
+				case m.colorFieldIdx():
+					if m.pickerIdx == 0 {
+						m.color = ""
+					} else if m.pickerIdx-1 >= 0 && m.pickerIdx-1 < len(PresetColors) {
+						m.color = PresetColors[m.pickerIdx-1].Hex
+					}
 				case 8:
 					if !m.isEdit {
-						repCodes := []string{"none", "d", "w", "m"}
-						if m.pickerIdx < len(repCodes) {
-							m.repeatStr = repCodes[m.pickerIdx]
+						switch m.pickerIdx {
+						case 0:
+							m.repeatStr = "none"
+							m.repeatDays = nil
+							m.repeatUntilStr = ""
+						case 1:
+							m.repeatStr = "d"
+							m.repeatDays = nil
+							m.repeatUntilStr = ""
+						case 2:
+							m.repeatStr = "w"
+							m.repeatDays = nil
+							m.repeatUntilStr = ""
+						case 3:
+							m.repeatStr = "m"
+							m.repeatDays = nil
+							m.repeatUntilStr = ""
+						case 4: // Будни: Пн-Пт (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{1, 2, 3, 4, 5}
+							m.repeatUntilStr = ""
+						case 5: // Пн, Ср, Пт (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{1, 3, 5}
+							m.repeatUntilStr = ""
+						case 6: // Пн, Вт, Пт (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{1, 2, 5}
+							m.repeatUntilStr = ""
+						case 7: // Вт, Чт (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{2, 4}
+							m.repeatUntilStr = ""
+						case 8: // Выходные: Сб, Вс (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{6, 7}
+							m.repeatUntilStr = ""
+						case 9: // До конца года: каждый день (d)
+							m.repeatStr = "d"
+							m.repeatDays = nil
+							m.repeatUntilStr = "year_end"
+						case 10: // До конца года: каждую неделю (w)
+							m.repeatStr = "w"
+							m.repeatDays = nil
+							m.repeatUntilStr = "year_end"
+						case 11: // До конца года: будни Пн-Пт (w)
+							m.repeatStr = "w"
+							m.repeatDays = []int{1, 2, 3, 4, 5}
+							m.repeatUntilStr = "year_end"
+						case 12: // До конца года: каждый месяц (m)
+							m.repeatStr = "m"
+							m.repeatDays = nil
+							m.repeatUntilStr = "year_end"
 						}
 					} else if m.isSeries {
 						scopes := []string{calendar.SeriesScopeSingle, calendar.SeriesScopeFollowing, calendar.SeriesScopeAll}
@@ -1258,6 +2046,7 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 						}
 					}
 				}
+				m.cursorPos = len([]rune(m.getFieldText(m.fieldIdx)))
 			}
 			m.pickerOpen = false
 			return true
@@ -1265,13 +2054,18 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		case k.Type == KeyTab:
 			m.pickerOpen = false
 			if m.fieldIdx < maxField {
-				m.fieldIdx++
+				m.switchField(m.fieldIdx + 1)
 			} else {
-				m.fieldIdx = 0
+				m.switchField(0)
 			}
 			return true
 		}
 		return true // consume input when dropdown is active
+	}
+
+	if m.fieldIdx != m.lastFieldIdx {
+		m.lastFieldIdx = m.fieldIdx
+		m.cursorPos = len([]rune(m.getFieldText(m.fieldIdx)))
 	}
 
 	switch k.Type {
@@ -1279,7 +2073,39 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		app.activeModal = nil
 		return true
 
+	case KeyLeft:
+		if m.fieldIdx == 8 && m.hasRepeatOrScopeField() {
+			if !m.isEdit {
+				m.cycleRepeat()
+			} else if m.isSeries {
+				m.cycleSeriesScope()
+			}
+			return true
+		}
+		if m.cursorPos > 0 {
+			m.cursorPos--
+		}
+		return true
+
+	case KeyHome:
+		m.cursorPos = 0
+		return true
+
+	case KeyEnd:
+		m.cursorPos = len([]rune(m.getFieldText(m.fieldIdx)))
+		return true
+
 	case KeyRight, KeyF2:
+		if !(m.fieldIdx == 8 && m.hasRepeatOrScopeField()) {
+			runes := []rune(m.getFieldText(m.fieldIdx))
+			if m.cursorPos > len(runes) {
+				m.cursorPos = len(runes)
+			}
+			if m.cursorPos < len(runes) && k.Type == KeyRight {
+				m.cursorPos++
+				return true
+			}
+		}
 		switch m.fieldIdx {
 		case 1:
 			m.openTimePicker()
@@ -1293,6 +2119,9 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		case 6:
 			m.openStatusPicker(app)
 			return true
+		case m.colorFieldIdx():
+			m.openFormColorPicker()
+			return true
 		case 8:
 			if !m.isEdit {
 				m.openRepeatPicker()
@@ -1304,17 +2133,17 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 
 	case KeyTab, KeyDown:
 		if m.fieldIdx < maxField {
-			m.fieldIdx++
+			m.switchField(m.fieldIdx + 1)
 		} else {
-			m.fieldIdx = 0
+			m.switchField(0)
 		}
 		return true
 
 	case KeyBackTab, KeyUp:
 		if m.fieldIdx > 0 {
-			m.fieldIdx--
+			m.switchField(m.fieldIdx - 1)
 		} else {
-			m.fieldIdx = maxField
+			m.switchField(maxField)
 		}
 		return true
 
@@ -1325,15 +2154,23 @@ func (m *ModalSessionForm) HandleKey(k Key, app *App) bool {
 		return true
 
 	case KeyBackspace:
-		m.backspace()
+		m.backspaceAtCursor()
+		return true
+
+	case KeyDelete:
+		m.deleteAtCursor()
 		return true
 
 	case KeySpace:
-		m.appendChar(' ')
+		if m.fieldIdx == m.colorFieldIdx() {
+			m.openFormColorPicker()
+			return true
+		}
+		m.insertRuneAtCursor(' ')
 		return true
 
 	case KeyRune:
-		m.appendChar(k.Rune)
+		m.insertRuneAtCursor(k.Rune)
 		return true
 	}
 	return false
@@ -1434,20 +2271,26 @@ func (m *ModalSessionForm) openSeriesScopePicker() {
 }
 
 func (m *ModalSessionForm) openRepeatPicker() {
-	m.pickerList = []string{"Без повтора", "Каждый день", "Каждую неделю", "Каждый месяц"}
+	m.pickerList = []string{
+		"Без повтора (одиночная запись)",
+		"Каждый день (d)",
+		"Каждую неделю (w)",
+		"Каждый месяц (m)",
+		"Будни: Пн-Пт (w)",
+		"Пн, Ср, Пт (w)",
+		"Пн, Вт, Пт (w)",
+		"Вт, Чт (w)",
+		"Выходные: Сб, Вс (w)",
+		"До конца года: каждый день (d)",
+		"До конца года: каждую неделю (w)",
+		"До конца года: будни Пн-Пт (w)",
+		"До конца года: каждый месяц (m)",
+	}
 	m.pickerTitle = " Повтор [Enter] "
 	m.pickerField = 8
 	m.pickerOpen = true
 	m.pickerScroll = 0
 	m.pickerIdx = 0
-
-	repCodes := []string{"none", "d", "w", "m"}
-	for i, code := range repCodes {
-		if code == m.repeatStr {
-			m.pickerIdx = i
-			break
-		}
-	}
 }
 
 func (m *ModalSessionForm) openTimePicker() {
@@ -1545,6 +2388,32 @@ func (m *ModalSessionForm) openStatusPicker(app *App) {
 				m.pickerScroll = m.pickerIdx - 5
 			}
 			break
+		}
+	}
+}
+
+func (m *ModalSessionForm) openFormColorPicker() {
+	list := []string{"без подсветки"}
+	for _, p := range PresetColors {
+		list = append(list, fmt.Sprintf("%s (%s)", p.Name, p.Hex))
+	}
+	m.pickerList = list
+	m.pickerTitle = " Цвет подсветки [Enter] "
+	m.pickerField = m.colorFieldIdx()
+	m.pickerOpen = true
+	m.pickerScroll = 0
+	m.pickerIdx = 0
+
+	cur := strings.TrimSpace(m.color)
+	if cur != "" {
+		for i, p := range PresetColors {
+			if strings.EqualFold(p.Hex, cur) {
+				m.pickerIdx = i + 1
+				if m.pickerIdx >= 6 {
+					m.pickerScroll = m.pickerIdx - 5
+				}
+				break
+			}
 		}
 	}
 }
@@ -1664,6 +2533,13 @@ func (m *ModalSessionForm) save(app *App) bool {
 	typeVal := strings.TrimSpace(m.typeStr)
 	statusVal := calendar.NormalizeStatus(m.status)
 	notesVal := strings.TrimSpace(m.notes)
+	colorVal := strings.TrimSpace(m.color)
+	if colorVal == "-" || strings.EqualFold(colorVal, "без подсветки") {
+		colorVal = ""
+	} else if colorVal != "" && !strings.HasPrefix(colorVal, "#") {
+		colorVal = "#" + colorVal
+	}
+	m.color = colorVal
 
 	var savedID string
 	if m.isEdit {
@@ -1676,6 +2552,8 @@ func (m *ModalSessionForm) save(app *App) bool {
 			Cash:     &cashVal,
 			Status:   &statusVal,
 			Notes:    &notesVal,
+			NoStats:  &m.noStats,
+			Color:    &m.color,
 		}
 		updated, n, err := app.svc.UpdateEntry(app.ctx, app.cfg, m.targetID, calendar.UpdateInput{
 			Patch:        patch,
@@ -1704,7 +2582,9 @@ func (m *ModalSessionForm) save(app *App) bool {
 		var repUntil time.Time
 		if m.repeatStr != "" && m.repeatStr != "none" {
 			repMode = m.repeatStr
-			if repMode == "m" {
+			if m.repeatUntilStr == "year_end" {
+				repUntil = time.Date(d.Year(), 12, 31, 23, 59, 59, 0, d.Location())
+			} else if repMode == "m" {
 				repUntil = calendar.AddMonths(d, 12)
 			} else {
 				repUntil = calendar.AddMonths(d, 1)
@@ -1719,8 +2599,11 @@ func (m *ModalSessionForm) save(app *App) bool {
 			Cash:        cashVal,
 			Status:      statusVal,
 			Notes:       notesVal,
+			NoStats:     m.noStats,
+			Color:       m.color,
 			RepeatMode:  repMode,
 			RepeatUntil: repUntil,
+			RepeatDays:  m.repeatDays,
 		})
 		if err != nil {
 			app.setStatusMsg("⚠ Ошибка создания записи: " + err.Error())
@@ -3765,6 +4648,7 @@ func (m *ModalDateRange) HandleKey(k Key, app *App) bool {
 		app.calDay = dFrom.Day()
 		app.rangeAnchor = nil
 		app.reloadSessions()
+		app.persistFilterState()
 		app.setStatusMsg(fmt.Sprintf("Выбран период: %s - %s", app.startDate.Format("02.01.2006"), app.endDate.Format("02.01.2006")))
 		app.activeModal = nil
 		return true
@@ -3837,6 +4721,8 @@ func (m *ModalHelp) Draw(s *Screen) {
 		{"c / с", "Дублировать выбранную запись (клон в 1 клавишу)"},
 		{"m / ь", "Перенести запись (или отмеченные) в другой календарь"},
 		{"u / г", "Отменить последнее действие (Undo)"},
+		{"U / Г", "Учёт в статистике (вкл/исключить для записи или группы)"},
+		{"C / С", "Цвет записи: подсветка (одиночно или группе)"},
 		{"x / ч, X / Ч", "Экспорт в CSV [x] / Импорт из CSV или JSON [Shift+X]"},
 		{"b / и", "Календари записей (переключение / создание)"},
 		{"l / д", "Сортировка записей (Дата, Время, Имя, Тип...)"},
@@ -3930,7 +4816,7 @@ func NewModalSort(app *App) *ModalSort {
 		{"name", "Название"},
 		{"type", "Категория (Тип)"},
 		{"duration", "Длительность"},
-		{"cash", "Кэш (Сумма)"},
+		{"cash", "Кэш"},
 		{"status", "Статус"},
 	}
 	sel := 0
@@ -5025,12 +5911,23 @@ func (m *ModalStats) Draw(s *Screen) {
 
 	var sessions []models.Session
 	periodMode := "all"
+	var statsTypes, statsStatuses []string
 	if m.appRef != nil {
 		sessions = m.appRef.sessions
 		periodMode = m.appRef.periodMode
+		for t, active := range m.appRef.typeStatsFilters {
+			if active {
+				statsTypes = append(statsTypes, t)
+			}
+		}
+		for st, active := range m.appRef.statusStatsFilters {
+			if active {
+				statsStatuses = append(statsStatuses, st)
+			}
+		}
 	}
 
-	stSummary := calendar.ComputeStats(sessions)
+	stSummary := calendar.ComputeStatsWithFilter(sessions, statsTypes, statsStatuses)
 	totalEntries := stSummary.TotalEntries
 	totalMin := stSummary.TotalMinutes
 	totalCash := stSummary.TotalCash
@@ -5064,8 +5961,13 @@ func (m *ModalStats) Draw(s *Screen) {
 	if totalCash < 0 {
 		cashFg = FgRed
 	}
-	s.DrawText(x+2, curY, fmt.Sprintf("Суммарный кэш:     %s", strconv.FormatFloat(totalCash, 'f', -1, 64)), cashFg, BgModal, w-4, true, false, false)
-	curY += 2
+	s.DrawText(x+2, curY, fmt.Sprintf("Итого кэш:         %s", strconv.FormatFloat(totalCash, 'f', -1, 64)), cashFg, BgModal, w-4, true, false, false)
+	curY++
+	if stSummary.ExcludedCount > 0 {
+		s.DrawText(x+2, curY, fmt.Sprintf("Не учтено записей: %d шт. ([o] фильтр)", stSummary.ExcludedCount), FgOrange, BgModal, w-4, true, false, false)
+		curY++
+	}
+	curY++
 
 	s.DrawSectionDivider(x, curY, w, "Распределение по статусам", FgCyan, BorderDim, BgModal)
 	curY++
@@ -5110,11 +6012,21 @@ func (m *ModalStats) Draw(s *Screen) {
 		}
 	}
 
-	s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Esc / Enter / F4] Закрыть окно статистики", FgDim, BgModal)
+	s.DrawBottomWrappedHint(x+2, y+h-2, w-4, 2, "[Esc/Enter] Закрыть  [o] Фильтр неучтённых  [F1/F2/F3] Панели", FgDim, BgModal)
 }
 
 func (m *ModalStats) HandleKey(k Key, app *App) bool {
 	switch {
+	case k.Matches('o', 'щ'):
+		app.onlyUncounted = !app.onlyUncounted
+		app.reloadSessions()
+		app.activeModal = nil
+		if app.onlyUncounted {
+			app.setStatusMsg("Фильтр: отображаются только не учтённые в статистике записи")
+		} else {
+			app.setStatusMsg("Фильтр: показ всех записей")
+		}
+		return true
 	case k.Type == KeyEsc || k.Type == KeyEnter || k.Type == KeySpace || k.Type == KeyF4 || k.Matches('q', 'й'):
 		app.activeModal = nil
 		return true
@@ -5617,4 +6529,764 @@ func (m *ModalImport) executeImport(app *App, path string) {
 	app.reloadSessions()
 	app.setStatusMsg(fmt.Sprintf("Импорт: добавлено %d, пропущено дубликатов %d (всего %d)", res.Added, res.Skipped, res.Total))
 	app.activeModal = nil
+}
+
+// ----------------- COMPREHENSIVE FILTER MODAL -----------------
+
+// ModalFilter provides a full-featured terminal dialog for multi-criteria filtering
+// across Types, Statuses, Cash, Series, and more.
+type ModalFilter struct {
+	tab                 int // 0 = Types, 1 = Statuses, 2 = Cash & Series
+	subCol              int // 0 = Show [✓], 1 = Stats [#]
+	cursorTypes         int
+	cursorStatuses      int
+	cursorOther         int // 0..4 (cash), 5..7 (series), 8 (onlyUncounted)
+	scrollOffset        int
+	types               []string
+	statuses            []string
+	typeSelected        map[string]bool
+	typeStatsSelected   map[string]bool
+	statusSelected      map[string]bool
+	statusStatsSelected map[string]bool
+	onlyUncounted       bool
+	cashMode            string // "all", "has_cash", "positive", "negative", "no_cash"
+	seriesMode          string // "all", "series_only", "single_only"
+	typeCounts          map[string]int
+	statusCounts        map[string]int
+	cashCounts          map[string]int
+	seriesCounts        map[string]int
+}
+
+func NewModalFilter(app *App) *ModalFilter {
+	// 1. Gather all types
+	var types []string
+	seenTypes := make(map[string]bool)
+	for _, t := range app.getAvailableTypes() {
+		tTrim := strings.TrimSpace(t)
+		if tTrim != "" && !seenTypes[strings.ToLower(tTrim)] {
+			types = append(types, tTrim)
+			seenTypes[strings.ToLower(tTrim)] = true
+		}
+	}
+	hasEmptyType := false
+	typeCounts := make(map[string]int)
+	for _, s := range app.allSessions {
+		t := strings.TrimSpace(s.Type)
+		if t == "" {
+			hasEmptyType = true
+			typeCounts[calendar.EmptyTypeLabel]++
+		} else {
+			typeCounts[strings.ToLower(t)]++
+		}
+	}
+	if hasEmptyType && !seenTypes[strings.ToLower(calendar.EmptyTypeLabel)] {
+		types = append(types, calendar.EmptyTypeLabel)
+	}
+
+	// 2. Gather all statuses
+	var statuses []string
+	seenStatuses := make(map[string]bool)
+	for _, st := range app.getAvailableStatuses() {
+		stTrim := strings.TrimSpace(st)
+		if stTrim != "" && !seenStatuses[strings.ToLower(stTrim)] {
+			statuses = append(statuses, stTrim)
+			seenStatuses[strings.ToLower(stTrim)] = true
+		}
+	}
+	hasEmptyStatus := false
+	statusCounts := make(map[string]int)
+	for _, s := range app.allSessions {
+		st := strings.TrimSpace(s.Status)
+		if st == "" {
+			hasEmptyStatus = true
+			statusCounts[calendar.EmptyStatusLabel]++
+		} else {
+			statusCounts[strings.ToLower(st)]++
+		}
+	}
+	if hasEmptyStatus && !seenStatuses[strings.ToLower(calendar.EmptyStatusLabel)] {
+		statuses = append(statuses, calendar.EmptyStatusLabel)
+	}
+
+	// 3. Count cash and series sessions
+	cashCounts := make(map[string]int)
+	seriesCounts := make(map[string]int)
+	for _, s := range app.allSessions {
+		cashCounts["all"]++
+		if s.Cash != 0 {
+			cashCounts["has_cash"]++
+		}
+		if s.Cash > 0 {
+			cashCounts["positive"]++
+		}
+		if s.Cash < 0 {
+			cashCounts["negative"]++
+		}
+		if s.Cash == 0 {
+			cashCounts["no_cash"]++
+		}
+
+		seriesCounts["all"]++
+		if strings.TrimSpace(s.SeriesID) != "" {
+			seriesCounts["series_only"]++
+		} else {
+			seriesCounts["single_only"]++
+		}
+	}
+
+	// 4. Clone active filter states
+	selTypes := make(map[string]bool)
+	if app.typeFilters == nil {
+		for _, t := range types {
+			selTypes[strings.ToLower(strings.TrimSpace(t))] = true
+		}
+	} else {
+		for k, v := range app.typeFilters {
+			if v {
+				selTypes[k] = true
+			}
+		}
+	}
+
+	selTypeStats := make(map[string]bool)
+	if app.typeStatsFilters == nil {
+		for _, t := range types {
+			selTypeStats[strings.ToLower(strings.TrimSpace(t))] = true
+		}
+	} else {
+		for k, v := range app.typeStatsFilters {
+			if v {
+				selTypeStats[k] = true
+			}
+		}
+	}
+
+	selStatuses := make(map[string]bool)
+	if app.statusFilters == nil {
+		for _, st := range statuses {
+			selStatuses[strings.ToLower(strings.TrimSpace(st))] = true
+		}
+	} else {
+		for k, v := range app.statusFilters {
+			if v {
+				selStatuses[k] = true
+			}
+		}
+	}
+
+	selStatusStats := make(map[string]bool)
+	if app.statusStatsFilters == nil {
+		for _, st := range statuses {
+			selStatusStats[strings.ToLower(strings.TrimSpace(st))] = true
+		}
+	} else {
+		for k, v := range app.statusStatsFilters {
+			if v {
+				selStatusStats[k] = true
+			}
+		}
+	}
+	cash := app.filterCash
+	if cash == "" {
+		cash = "all"
+	}
+	series := app.filterSeries
+	if series == "" {
+		series = "all"
+	}
+
+	return &ModalFilter{
+		tab:                 0,
+		types:               types,
+		statuses:            statuses,
+		typeSelected:        selTypes,
+		typeStatsSelected:   selTypeStats,
+		statusSelected:      selStatuses,
+		statusStatsSelected: selStatusStats,
+		onlyUncounted:       app.onlyUncounted,
+		cashMode:            cash,
+		seriesMode:          series,
+		typeCounts:          typeCounts,
+		statusCounts:        statusCounts,
+		cashCounts:          cashCounts,
+		seriesCounts:        seriesCounts,
+	}
+}
+
+func (m *ModalFilter) Draw(s *Screen) {
+	w := 72
+	h := 22
+	if w > s.Width-2 {
+		w = s.Width - 2
+	}
+	if h > s.Height-2 {
+		h = s.Height - 2
+	}
+	x := (s.Width - w) / 2
+	y := (s.Height - h) / 2
+	if x < 1 {
+		x = 1
+	}
+	if y < 1 {
+		y = 1
+	}
+
+	s.DimBackdrop(x, y, w, h)
+	s.DrawBox(x, y, w, h, "Комплексный фильтр записей", FgCyan, BorderBright, BgModal, true)
+
+	// Tab header
+	tabY := y + 1
+	selTypesCount := len(m.typeSelected)
+	selStatusesCount := len(m.statusSelected)
+
+	t1 := fmt.Sprintf("1. Типы (%d)", selTypesCount)
+	t2 := fmt.Sprintf("2. Статусы (%d)", selStatusesCount)
+	t3 := "3. Кэш/Серии"
+	if m.cashMode != "all" || m.seriesMode != "all" || m.onlyUncounted {
+		t3 = "3. Кэш/Серии (*)"
+	}
+
+	tabs := []string{t1, t2, t3}
+	curX := x + 3
+	for i, name := range tabs {
+		fg := FgMuted
+		bg := BgModal
+		if i == m.tab {
+			fg = FgWhite
+			bg = BgHighlight
+		}
+		label := fmt.Sprintf(" [%s] ", name)
+		lw := StringVisualWidth(label)
+		s.DrawText(curX, tabY, label, fg, bg, lw, i == m.tab, false, false)
+		curX += lw + 2
+	}
+
+	s.Fill(x+1, y+2, w-2, 1, '─', BorderDim, BgModal)
+
+	contentY := y + 3
+	maxRows := h - 6
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	switch m.tab {
+	case 0:
+		// Tab 0: Types
+		hint := "[✓] Показ  [#] Учёт  [←→] Выбор колонки  [Space] Вкл/Выкл  [u] Учёт"
+		s.DrawText(x+3, contentY, hint, FgCyan, BgModal, w-6, true, false, false)
+
+		if m.cursorTypes < m.scrollOffset {
+			m.scrollOffset = m.cursorTypes
+		}
+		if m.cursorTypes >= m.scrollOffset+maxRows {
+			m.scrollOffset = m.cursorTypes - maxRows + 1
+		}
+		if m.scrollOffset < 0 {
+			m.scrollOffset = 0
+		}
+
+		for i := 0; i < maxRows && (i+m.scrollOffset) < len(m.types); i++ {
+			idx := i + m.scrollOffset
+			tName := m.types[idx]
+			rowY := contentY + 1 + i
+
+			isCursor := idx == m.cursorTypes
+			key := strings.ToLower(strings.TrimSpace(tName))
+			isShown := m.typeSelected[key]
+			isCounted := m.typeStatsSelected[key]
+
+			fg := FgMain
+			bg := BgModal
+			if isCursor {
+				fg = FgWhite
+				bg = BgHighlight
+			}
+
+			checkShow := "[ ]"
+			if isShown {
+				checkShow = "[✓]"
+			}
+			checkStats := "[ ]"
+			if isCounted {
+				checkStats = "[#]"
+			}
+
+			cursor0 := " "
+			cursor1 := " "
+			if isCursor {
+				if m.subCol == 0 {
+					cursor0 = "►"
+				} else {
+					cursor1 = "►"
+				}
+			}
+
+			countKey := key
+			if tName == calendar.EmptyTypeLabel {
+				countKey = calendar.EmptyTypeLabel
+			}
+			cnt := m.typeCounts[countKey]
+
+			s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+			nameMax := w - 24
+			if nameMax < 4 {
+				nameMax = 4
+			}
+			line := fmt.Sprintf("%s%s %s%s %-*s (%d)", cursor0, checkShow, cursor1, checkStats, nameMax, TruncateString(tName, nameMax, "…"), cnt)
+			s.DrawText(x+2, rowY, line, fg, bg, w-4, isCursor || isShown, false, false)
+		}
+
+	case 1:
+		// Tab 1: Statuses
+		hint := "[✓] Показ  [#] Учёт  [←→] Выбор колонки  [Space] Вкл/Выкл  [u] Учёт"
+		s.DrawText(x+3, contentY, hint, FgCyan, BgModal, w-6, true, false, false)
+
+		if m.cursorStatuses < m.scrollOffset {
+			m.scrollOffset = m.cursorStatuses
+		}
+		if m.cursorStatuses >= m.scrollOffset+maxRows {
+			m.scrollOffset = m.cursorStatuses - maxRows + 1
+		}
+		if m.scrollOffset < 0 {
+			m.scrollOffset = 0
+		}
+
+		for i := 0; i < maxRows && (i+m.scrollOffset) < len(m.statuses); i++ {
+			idx := i + m.scrollOffset
+			stName := m.statuses[idx]
+			rowY := contentY + 1 + i
+
+			isCursor := idx == m.cursorStatuses
+			key := strings.ToLower(strings.TrimSpace(stName))
+			isShown := m.statusSelected[key]
+			isCounted := m.statusStatsSelected[key]
+
+			fg := FgMain
+			bg := BgModal
+			if isCursor {
+				fg = FgWhite
+				bg = BgHighlight
+			}
+
+			checkShow := "[ ]"
+			if isShown {
+				checkShow = "[✓]"
+			}
+			checkStats := "[ ]"
+			if isCounted {
+				checkStats = "[#]"
+			}
+
+			cursor0 := " "
+			cursor1 := " "
+			if isCursor {
+				if m.subCol == 0 {
+					cursor0 = "►"
+				} else {
+					cursor1 = "►"
+				}
+			}
+
+			countKey := key
+			if stName == calendar.EmptyStatusLabel {
+				countKey = calendar.EmptyStatusLabel
+			}
+			cnt := m.statusCounts[countKey]
+
+			s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+			nameMax := w - 24
+			if nameMax < 4 {
+				nameMax = 4
+			}
+			line := fmt.Sprintf("%s%s %s%s %-*s (%d)", cursor0, checkShow, cursor1, checkStats, nameMax, TruncateString(stName, nameMax, "…"), cnt)
+			s.DrawText(x+2, rowY, line, fg, bg, w-4, isCursor || isShown, false, false)
+		}
+
+	case 2:
+		// Tab 2: Cash & Series
+		s.DrawText(x+3, contentY, "• Кэш:", FgCyan, BgModal, w-6, true, false, false)
+		cashOpts := []struct {
+			id   string
+			name string
+		}{
+			{calendar.CashModeAll, "Все записи (любой кэш)"},
+			{calendar.CashModeHasCash, "С кэшем (≠ 0)"},
+			{calendar.CashModePositive, "Кэш > 0"},
+			{calendar.CashModeNegative, "Кэш < 0"},
+			{calendar.CashModeNoCash, "Без кэша (= 0)"},
+		}
+		for i, opt := range cashOpts {
+			rowY := contentY + 1 + i
+			isCursor := m.cursorOther == i
+			isActive := m.cashMode == opt.id
+			fg := FgMain
+			bg := BgModal
+			prefix := "  "
+			if isCursor {
+				fg = FgWhite
+				bg = BgHighlight
+				prefix = "► "
+			}
+			radio := "( ) "
+			if isActive {
+				radio = "(•) "
+				if !isCursor {
+					fg = FgYellow
+				}
+			}
+			s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+			cnt := m.cashCounts[opt.id]
+			line := fmt.Sprintf("%s%s%-35s (%d зап.)", prefix, radio, opt.name, cnt)
+			s.DrawText(x+2, rowY, line, fg, bg, w-4, isCursor || isActive, false, false)
+		}
+
+		divY := contentY + 7
+		s.Fill(x+2, divY, w-4, 1, '─', BorderDim, BgModal)
+
+		seriesY := divY + 1
+		s.DrawText(x+3, seriesY, "• Повторяющиеся серии:", FgCyan, BgModal, w-6, true, false, false)
+		seriesOpts := []struct {
+			id   string
+			name string
+		}{
+			{"all", "Все записи"},
+			{"series_only", "Только повторяющиеся серии"},
+			{"single_only", "Только одиночные записи"},
+		}
+		for i, opt := range seriesOpts {
+			rowY := seriesY + 1 + i
+			isCursor := m.cursorOther == 5+i
+			isActive := m.seriesMode == opt.id
+			fg := FgMain
+			bg := BgModal
+			prefix := "  "
+			if isCursor {
+				fg = FgWhite
+				bg = BgHighlight
+				prefix = "► "
+			}
+			radio := "( ) "
+			if isActive {
+				radio = "(•) "
+				if !isCursor {
+					fg = FgYellow
+				}
+			}
+			s.Fill(x+2, rowY, w-4, 1, ' ', fg, bg)
+			cnt := m.seriesCounts[opt.id]
+			line := fmt.Sprintf("%s%s%-35s (%d зап.)", prefix, radio, opt.name, cnt)
+			s.DrawText(x+2, rowY, line, fg, bg, w-4, isCursor || isActive, false, false)
+		}
+
+		// Option 8: only uncounted
+		uncY := seriesY + 5
+		isCursorUnc := m.cursorOther == 8
+		uncPrefix := "  "
+		uncBg := BgModal
+		if isCursorUnc {
+			uncBg = BgSelected
+			uncPrefix = "► "
+		}
+		uncCheck := "[ ]"
+		if m.onlyUncounted {
+			uncCheck = "[✓]"
+		}
+		s.Fill(x+2, uncY, w-4, 1, ' ', FgOrange, uncBg)
+		s.DrawText(x+2, uncY, fmt.Sprintf("%s%s Только не учтённые в статистике записи", uncPrefix, uncCheck), FgOrange, uncBg, w-4, isCursorUnc, false, false)
+	}
+
+	// Footer instructions
+	footerY := y + h - 2
+	s.Fill(x+1, footerY-1, w-2, 1, '─', BorderDim, BgModal)
+	footerText := "[Tab] Вкладки  [←→] Колонки  [Space] Вкл/Выкл  [u] Учёт  [c] ✕ Сброс  [Enter] OK  [Esc] Отмена"
+	s.DrawText(x+3, footerY, footerText, FgMuted, BgModal, w-6, false, false, false)
+}
+
+func (m *ModalFilter) toggleTypeStats(tKey string) {
+	if m.typeStatsSelected[tKey] {
+		delete(m.typeStatsSelected, tKey)
+	} else {
+		m.typeStatsSelected[tKey] = true
+	}
+}
+
+func (m *ModalFilter) toggleStatusStats(stKey string) {
+	if m.statusStatsSelected[stKey] {
+		delete(m.statusStatsSelected, stKey)
+	} else {
+		m.statusStatsSelected[stKey] = true
+	}
+}
+
+func (m *ModalFilter) HandleKey(k Key, app *App) bool {
+	switch {
+	case k.Type == KeyTab:
+		m.tab = (m.tab + 1) % 3
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Type == KeyBackTab:
+		m.tab = (m.tab + 2) % 3
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Type == KeyRight:
+		if (m.tab == 0 || m.tab == 1) && m.subCol == 0 {
+			m.subCol = 1
+			return false
+		}
+		m.tab = (m.tab + 1) % 3
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Type == KeyLeft:
+		if (m.tab == 0 || m.tab == 1) && m.subCol == 1 {
+			m.subCol = 0
+			return false
+		}
+		m.tab = (m.tab + 2) % 3
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Matches('1', '1'):
+		m.tab = 0
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Matches('2', '2'):
+		m.tab = 1
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Matches('3', '3'):
+		m.tab = 2
+		m.subCol = 0
+		m.scrollOffset = 0
+		return false
+
+	case k.Matches('c', 'с'):
+		// Clear all filters: select all
+		m.typeSelected = make(map[string]bool)
+		for _, t := range m.types {
+			m.typeSelected[strings.ToLower(strings.TrimSpace(t))] = true
+		}
+		m.typeStatsSelected = make(map[string]bool)
+		for _, t := range m.types {
+			m.typeStatsSelected[strings.ToLower(strings.TrimSpace(t))] = true
+		}
+		m.statusSelected = make(map[string]bool)
+		for _, st := range m.statuses {
+			m.statusSelected[strings.ToLower(strings.TrimSpace(st))] = true
+		}
+		m.statusStatsSelected = make(map[string]bool)
+		for _, st := range m.statuses {
+			m.statusStatsSelected[strings.ToLower(strings.TrimSpace(st))] = true
+		}
+		m.onlyUncounted = false
+		m.cashMode = calendar.CashModeAll
+		m.seriesMode = "all"
+		app.setStatusMsg("Все фильтры сброшены (выбраны все)")
+		return false
+
+	case k.Matches('a', 'ф'):
+		if m.tab == 0 {
+			for _, t := range m.types {
+				m.typeSelected[strings.ToLower(strings.TrimSpace(t))] = true
+				m.typeStatsSelected[strings.ToLower(strings.TrimSpace(t))] = true
+			}
+		} else if m.tab == 1 {
+			for _, st := range m.statuses {
+				m.statusSelected[strings.ToLower(strings.TrimSpace(st))] = true
+				m.statusStatsSelected[strings.ToLower(strings.TrimSpace(st))] = true
+			}
+		}
+		return false
+
+	case k.Matches('n', 'т'):
+		if m.tab == 0 {
+			m.typeSelected = make(map[string]bool)
+			m.typeStatsSelected = make(map[string]bool)
+		} else if m.tab == 1 {
+			m.statusSelected = make(map[string]bool)
+			m.statusStatsSelected = make(map[string]bool)
+		}
+		return false
+
+	case k.Matches('o', 'щ'):
+		m.onlyUncounted = !m.onlyUncounted
+		return false
+
+	case k.Matches('u', 'г') || k.Rune == '#' || k.Rune == 'U' || k.Rune == 'Г':
+		// Toggle stats accounting for current row
+		if m.tab == 0 && len(m.types) > 0 && m.cursorTypes < len(m.types) {
+			tKey := strings.ToLower(strings.TrimSpace(m.types[m.cursorTypes]))
+			m.toggleTypeStats(tKey)
+		} else if m.tab == 1 && len(m.statuses) > 0 && m.cursorStatuses < len(m.statuses) {
+			stKey := strings.ToLower(strings.TrimSpace(m.statuses[m.cursorStatuses]))
+			m.toggleStatusStats(stKey)
+		}
+		return false
+
+	case k.Type == KeyUp:
+		switch m.tab {
+		case 0:
+			if m.cursorTypes > 0 {
+				m.cursorTypes--
+			}
+		case 1:
+			if m.cursorStatuses > 0 {
+				m.cursorStatuses--
+			}
+		case 2:
+			if m.cursorOther > 0 {
+				m.cursorOther--
+			}
+		}
+		return false
+
+	case k.Type == KeyDown:
+		switch m.tab {
+		case 0:
+			if m.cursorTypes < len(m.types)-1 {
+				m.cursorTypes++
+			}
+		case 1:
+			if m.cursorStatuses < len(m.statuses)-1 {
+				m.cursorStatuses++
+			}
+		case 2:
+			if m.cursorOther < 8 {
+				m.cursorOther++
+			}
+		}
+		return false
+
+	case k.Type == KeySpace:
+		switch m.tab {
+		case 0:
+			if len(m.types) > 0 && m.cursorTypes < len(m.types) {
+				tKey := strings.ToLower(strings.TrimSpace(m.types[m.cursorTypes]))
+				if m.subCol == 0 {
+					if m.typeSelected[tKey] {
+						delete(m.typeSelected, tKey)
+					} else {
+						m.typeSelected[tKey] = true
+					}
+				} else {
+					m.toggleTypeStats(tKey)
+				}
+			}
+		case 1:
+			if len(m.statuses) > 0 && m.cursorStatuses < len(m.statuses) {
+				stKey := strings.ToLower(strings.TrimSpace(m.statuses[m.cursorStatuses]))
+				if m.subCol == 0 {
+					if m.statusSelected[stKey] {
+						delete(m.statusSelected, stKey)
+					} else {
+						m.statusSelected[stKey] = true
+					}
+				} else {
+					m.toggleStatusStats(stKey)
+				}
+			}
+		case 2:
+			switch m.cursorOther {
+			case 0:
+				m.cashMode = calendar.CashModeAll
+			case 1:
+				m.cashMode = calendar.CashModeHasCash
+			case 2:
+				m.cashMode = calendar.CashModePositive
+			case 3:
+				m.cashMode = calendar.CashModeNegative
+			case 4:
+				m.cashMode = calendar.CashModeNoCash
+			case 5:
+				m.seriesMode = "all"
+			case 6:
+				m.seriesMode = "series_only"
+			case 7:
+				m.seriesMode = "single_only"
+			case 8:
+				m.onlyUncounted = !m.onlyUncounted
+			}
+		}
+		return false
+
+	case k.Type == KeyEsc:
+		// Cancel without applying changes
+		app.activeModal = nil
+		return true
+
+	case k.Type == KeyEnter:
+		// Apply and close
+		allTypesSelected := true
+		for _, t := range m.types {
+			if !m.typeSelected[strings.ToLower(strings.TrimSpace(t))] {
+				allTypesSelected = false
+				break
+			}
+		}
+		if allTypesSelected && len(m.types) > 0 {
+			app.typeFilters = nil
+		} else {
+			app.typeFilters = m.typeSelected
+		}
+
+		allTypeStatsSelected := true
+		for _, t := range m.types {
+			if !m.typeStatsSelected[strings.ToLower(strings.TrimSpace(t))] {
+				allTypeStatsSelected = false
+				break
+			}
+		}
+		if allTypeStatsSelected && len(m.types) > 0 {
+			app.typeStatsFilters = nil
+		} else {
+			app.typeStatsFilters = m.typeStatsSelected
+		}
+
+		allStatusesSelected := true
+		for _, st := range m.statuses {
+			if !m.statusSelected[strings.ToLower(strings.TrimSpace(st))] {
+				allStatusesSelected = false
+				break
+			}
+		}
+		if allStatusesSelected && len(m.statuses) > 0 {
+			app.statusFilters = nil
+		} else {
+			app.statusFilters = m.statusSelected
+		}
+
+		allStatusStatsSelected := true
+		for _, st := range m.statuses {
+			if !m.statusStatsSelected[strings.ToLower(strings.TrimSpace(st))] {
+				allStatusStatsSelected = false
+				break
+			}
+		}
+		if allStatusStatsSelected && len(m.statuses) > 0 {
+			app.statusStatsFilters = nil
+		} else {
+			app.statusStatsFilters = m.statusStatsSelected
+		}
+
+		app.onlyUncounted = m.onlyUncounted
+		app.filterCash = m.cashMode
+		app.filterSeries = m.seriesMode
+		app.reloadSessions()
+		app.persistFilterState()
+		app.activeModal = nil
+		app.setStatusMsg(fmt.Sprintf("Фильтр применён. Найдено записей: %d", len(app.sessions)))
+		return true
+	}
+
+	return false
 }

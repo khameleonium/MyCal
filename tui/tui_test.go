@@ -3,11 +3,13 @@ package tui
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"mycalendar/calendar"
+	"mycalendar/config"
 	"mycalendar/models"
 )
 
@@ -557,30 +559,36 @@ func TestMultiCategoryFiltering(t *testing.T) {
 		t.Fatalf("expected 3 sessions initially, got %d", len(app.sessions))
 	}
 
-	// 1. Filter by "Работа"
+	// 1. Uncheck "Работа" -> "Отдых" and "Спорт" remain active (2 sessions)
+	app.toggleTypeFilter("Работа")
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected 2 sessions after unchecking 'Работа', got %d", len(app.sessions))
+	}
+	for _, s := range app.sessions {
+		if s.Type == "Работа" {
+			t.Fatalf("unexpected 'Работа' session when it is unselected")
+		}
+	}
+
+	// 2. Uncheck "Спорт" -> only "Отдых" remains active (1 session)
+	app.toggleTypeFilter("Спорт")
+	if len(app.sessions) != 1 || app.sessions[0].Type != "Отдых" {
+		t.Fatalf("expected 1 'Отдых' session, got %d", len(app.sessions))
+	}
+
+	// 3. Uncheck "Отдых" -> nothing selected, 0 sessions shown!
+	app.toggleTypeFilter("Отдых")
+	if len(app.sessions) != 0 {
+		t.Fatalf("expected 0 sessions when all categories unselected, got %d", len(app.sessions))
+	}
+
+	// 4. Check "Работа" back -> 1 session ("Работа")
 	app.toggleTypeFilter("Работа")
 	if len(app.sessions) != 1 || app.sessions[0].Type != "Работа" {
 		t.Fatalf("expected 1 'Работа' session, got %d", len(app.sessions))
 	}
 
-	// 2. Add "Спорт" to filter (multi-category!)
-	app.toggleTypeFilter("Спорт")
-	if len(app.sessions) != 2 {
-		t.Fatalf("expected 2 sessions ('Работа' and 'Спорт'), got %d", len(app.sessions))
-	}
-	for _, s := range app.sessions {
-		if s.Type != "Работа" && s.Type != "Спорт" {
-			t.Fatalf("unexpected session type %q in multi-filter", s.Type)
-		}
-	}
-
-	// 3. Toggle off "Работа"
-	app.toggleTypeFilter("Работа")
-	if len(app.sessions) != 1 || app.sessions[0].Type != "Спорт" {
-		t.Fatalf("expected 1 'Спорт' session, got %d", len(app.sessions))
-	}
-
-	// 4. Clear all category filters
+	// 5. Clear all category filters (resets to all active) -> 3 sessions
 	app.clearTypeFilters()
 	if len(app.sessions) != 3 {
 		t.Fatalf("expected 3 sessions after clearing filter, got %d", len(app.sessions))
@@ -720,9 +728,10 @@ func TestFeedHorizontalPanelNavigation(t *testing.T) {
 func TestCategoryPickerDropdownInSessionForm(t *testing.T) {
 	app := newTestApp(t)
 	// Add some sessions with distinct categories
-	_ = app.svc.Add(models.Session{ID: "20261015100000", Time: "10:00", Name: "Session A", Type: "Финансы", Duration: 60})
+	_ = app.svc.Add(models.Session{ID: "20261015100000", Time: "10:00", Name: "Session A", Type: "Бизнес", Duration: 60})
 	_ = app.svc.Add(models.Session{ID: "20261015110000", Time: "11:00", Name: "Session B", Type: "Маркетинг", Duration: 30})
 	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
 	app.reloadSessions()
 
 	m := NewModalSessionForm(nil, "15.10.2026")
@@ -738,17 +747,17 @@ func TestCategoryPickerDropdownInSessionForm(t *testing.T) {
 	}
 
 	// Check that custom categories from sessions exist in list
-	hasFin := false
+	hasBiz := false
 	hasMkt := false
 	for _, c := range m.pickerList {
-		if c == "Финансы" {
-			hasFin = true
+		if c == "Бизнес" {
+			hasBiz = true
 		}
 		if c == "Маркетинг" {
 			hasMkt = true
 		}
 	}
-	if !hasFin || !hasMkt {
+	if !hasBiz || !hasMkt {
 		t.Fatalf("expected custom categories in list, got: %v", m.pickerList)
 	}
 
@@ -1114,6 +1123,7 @@ func TestStatusPickerDropdownInSessionForm(t *testing.T) {
 	m.HandleKey(Key{Type: KeyRight}, app)
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestNamesPickerDropdownInSessionForm(t *testing.T) {
@@ -1170,6 +1180,7 @@ func TestNamesPickerDropdownInSessionForm(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestStatusPickerDropdownInQuickEditField(t *testing.T) {
@@ -1222,6 +1233,7 @@ func TestStatusPickerDropdownInQuickEditField(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestRepeatPickerDropdownInSessionForm(t *testing.T) {
@@ -1246,6 +1258,7 @@ func TestRepeatPickerDropdownInSessionForm(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestTimePickerDropdownInSessionForm(t *testing.T) {
@@ -1274,6 +1287,7 @@ func TestTimePickerDropdownInSessionForm(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestTimePickerDropdownInQuickEditField(t *testing.T) {
@@ -1282,6 +1296,7 @@ func TestTimePickerDropdownInQuickEditField(t *testing.T) {
 	m.selected = 4 // time field
 	m.stepInput = true
 	m.value = "10:00"
+	m.cursorPos = len([]rune(m.value))
 
 	m.HandleKey(Key{Type: KeyRight}, app)
 	if !m.pickerOpen {
@@ -1300,6 +1315,7 @@ func TestTimePickerDropdownInQuickEditField(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestStatusPickerDrawHierarchy(t *testing.T) {
@@ -1315,6 +1331,7 @@ func TestStatusPickerDrawHierarchy(t *testing.T) {
 
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 
 	var buf bytes.Buffer
 	_ = s.Render(&buf)
@@ -1827,6 +1844,7 @@ func TestModalSettingsDropdownPickers(t *testing.T) {
 	m.HandleKey(Key{Type: KeyRight}, app)
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 }
 
 func TestKeyTNavigatesToCategoriesThenCycles(t *testing.T) {
@@ -1997,6 +2015,7 @@ func TestTUIDefaultPeriodStartupAndSettings(t *testing.T) {
 	// Draw screen with modal to ensure rendering works without panic
 	s := NewScreen(80, 25)
 	m.Draw(s)
+	t.Logf("Rendered Session Form with repeat:\n%s", s.PlainString())
 
 	// Save settings by pressing Enter on field 11 (or navigation to OK)
 	m.HandleKey(Key{Type: KeyEnter}, app)
@@ -2147,6 +2166,7 @@ func TestStatusCycleVCloneCMoveMUndoUAndEmptyStatus(t *testing.T) {
 	}
 	_ = app.svc.Add(s1)
 	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
 	app.reloadSessions()
 
 	// 1. Pressing 'v' cycles status through available statuses and eventually to "" (~пусто~)
@@ -2187,10 +2207,10 @@ func TestStatusCycleVCloneCMoveMUndoUAndEmptyStatus(t *testing.T) {
 		t.Fatalf("expected 2 sessions after cloning, got %d", app.svc.Count())
 	}
 
-	// 4. Pressing 'u' undoes the clone creation
-	app.handleKey(Key{Type: KeyRune, Rune: 'u'})
+	// 4. Pressing 'z' or Ctrl+Z undoes the clone creation
+	app.handleKey(Key{Type: KeyCtrlZ})
 	if app.svc.Count() != 1 {
-		t.Fatalf("expected 1 session after Undo ('u'), got %d", app.svc.Count())
+		t.Fatalf("expected 1 session after Undo (Ctrl+Z), got %d", app.svc.Count())
 	}
 
 	// 5. Pressing 'm' opens ModalMoveToCalendar and moves session to another calendar
@@ -2267,8 +2287,8 @@ func TestCompleteEndToEndFunctionalAuditAllModes(t *testing.T) {
 		t.Fatalf("expected batch 'м' to sync status of both selected sessions: %q vs %q", app.sessions[0].Status, app.sessions[1].Status)
 	}
 
-	// 4. Test Undo ('u') of batch status change
-	app.handleKey(Key{Type: KeyRune, Rune: 'u'})
+	// 4. Test Undo ('z') of batch status change
+	app.handleKey(Key{Type: KeyRune, Rune: 'z'})
 	app.selectedIDs = map[string]bool{}
 
 	// 5. Test 's' (ModalStatusPicker) choosing '0' (~пусто~)
@@ -2311,7 +2331,7 @@ func TestCompleteEndToEndFunctionalAuditAllModes(t *testing.T) {
 	if app.svc.Count() != 1 {
 		t.Fatalf("expected 1 session remaining in default calendar after moving 1 to 'work', got %d", app.svc.Count())
 	}
-	app.handleKey(Key{Type: KeyRune, Rune: 'u'})
+	app.handleKey(Key{Type: KeyCtrlZ})
 	if app.svc.Count() != 2 {
 		t.Fatalf("expected 2 sessions restored in default calendar after Undo of move, got %d", app.svc.Count())
 	}
@@ -2506,5 +2526,1348 @@ func TestModalCalendarSettings(t *testing.T) {
 	}
 	if calendar.IsFieldVisible(*st.VisibleFields, calendar.FieldDuration) {
 		t.Fatalf("expected duration to be hidden in saved visible_fields")
+	}
+}
+
+func TestModalFilterComprehensive(t *testing.T) {
+	app := newTestApp(t)
+
+	// Add 3 sessions with different attributes
+	_ = app.svc.Add(models.Session{
+		ID:       "2026110501",
+		Time:     "10:00",
+		Name:     "Работа проект",
+		Type:     "Работа",
+		Duration: 60,
+		Status:   "Завершено",
+		Cash:     1000,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "2026110502",
+		Time:     "14:00",
+		Name:     "Бег на стадионе",
+		Type:     "Спорт",
+		Duration: 45,
+		Status:   "Активно",
+		Cash:     0,
+	})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	// 1. Press 'F' (Shift+F) to open ModalFilter
+	app.handleKey(Key{Type: KeyRune, Rune: 'F'})
+	filterModal, ok := app.activeModal.(*ModalFilter)
+	if !ok {
+		t.Fatalf("expected activeModal to be *ModalFilter, got %T", app.activeModal)
+	}
+
+	// 2. Deselect all ('n'), then select 'Работа' type
+	filterModal.HandleKey(Key{Type: KeyRune, Rune: 'n'}, app)
+	for i, tName := range filterModal.types {
+		if strings.EqualFold(tName, "Работа") {
+			filterModal.cursorTypes = i
+			break
+		}
+	}
+	filterModal.HandleKey(Key{Type: KeySpace}, app)
+	filterModal.HandleKey(Key{Type: KeyEnter}, app)
+
+	if len(app.sessions) != 1 || app.sessions[0].Type != "Работа" {
+		t.Fatalf("expected 1 session with type 'Работа', got %d", len(app.sessions))
+	}
+	if !app.hasActiveFilters() {
+		t.Fatalf("expected hasActiveFilters to be true")
+	}
+
+	// 3. Press Esc to clear all filters
+	app.handleKey(Key{Type: KeyEsc})
+	if app.hasActiveFilters() {
+		t.Fatalf("expected hasActiveFilters to be false after Esc")
+	}
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected all 2 sessions restored after Esc, got %d", len(app.sessions))
+	}
+}
+
+func TestModalFilterNegativeCashAndDrawing(t *testing.T) {
+	app := newTestApp(t)
+
+	_ = app.svc.Add(models.Session{
+		ID:       "2026110501",
+		Time:     "10:00",
+		Name:     "Доход от клиента",
+		Type:     "Бизнес",
+		Duration: 60,
+		Status:   "Завершено",
+		Cash:     1500,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "2026110502",
+		Time:     "12:00",
+		Name:     "Покупка расходников",
+		Type:     "Расход",
+		Duration: 30,
+		Status:   "Завершено",
+		Cash:     -400,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "2026110503",
+		Time:     "15:00",
+		Name:     "Бесплатная консультация",
+		Type:     "Бизнес",
+		Duration: 45,
+		Status:   "Активно",
+		Cash:     0,
+	})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	// 1. Test drawing and ensuring no overflow past border
+	screen := NewScreen(80, 25)
+	modal := NewModalFilter(app)
+	modal.Draw(screen)
+
+	// Check tab row (tab is at y+1 where y = (25-22)/2 = 1, so y=2)
+	// Right border is at x + w - 1 = (80-72)/2 + 72 - 1 = 4 + 72 - 1 = 75
+	// Check that cells right of border (x > 75) in the box range are not drawn by tab headers
+	for y := 1; y < 23; y++ {
+		for x := 76; x < 80; x++ {
+			ch := screen.Cells[y][x].Ch
+			if ch != ' ' {
+				t.Fatalf("cell (%d, %d) outside modal border has character '%c', should be empty", x, y, ch)
+			}
+		}
+	}
+
+	// 2. Select negative cash (< 0) -> option index 3
+	modal.tab = 2
+	modal.cursorOther = 3
+	modal.HandleKey(Key{Type: KeySpace}, app)
+	if modal.cashMode != calendar.CashModeNegative {
+		t.Fatalf("expected cashMode to be negative, got %s", modal.cashMode)
+	}
+	modal.HandleKey(Key{Type: KeyEnter}, app)
+
+	if len(app.sessions) != 1 || app.sessions[0].Cash != -400 {
+		t.Fatalf("expected 1 session with cash -400, got %d sessions", len(app.sessions))
+	}
+
+	// 3. Select positive cash (> 0) -> option index 2
+	modal2 := NewModalFilter(app)
+	modal2.tab = 2
+	modal2.cursorOther = 2
+	modal2.HandleKey(Key{Type: KeySpace}, app)
+	modal2.HandleKey(Key{Type: KeyEnter}, app)
+
+	if len(app.sessions) != 1 || app.sessions[0].Cash != 1500 {
+		t.Fatalf("expected 1 session with cash 1500, got %d sessions", len(app.sessions))
+	}
+
+	// 4. Select has_cash (≠ 0) -> option index 1
+	modal3 := NewModalFilter(app)
+	modal3.tab = 2
+	modal3.cursorOther = 1
+	modal3.HandleKey(Key{Type: KeySpace}, app)
+	modal3.HandleKey(Key{Type: KeyEnter}, app)
+
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected 2 sessions with non-zero cash, got %d sessions", len(app.sessions))
+	}
+
+	// 5. Select no_cash (== 0) -> option index 4
+	modal4 := NewModalFilter(app)
+	modal4.tab = 2
+	modal4.cursorOther = 4
+	modal4.HandleKey(Key{Type: KeySpace}, app)
+	modal4.HandleKey(Key{Type: KeyEnter}, app)
+
+	if len(app.sessions) != 1 || app.sessions[0].Cash != 0 {
+		t.Fatalf("expected 1 session with 0 cash, got %d sessions", len(app.sessions))
+	}
+
+	// 6. Test Esc cancels without applying
+	app.activeModal = modal4
+	modal4.cashMode = calendar.CashModeNegative
+	handled := modal4.HandleKey(Key{Type: KeyEsc}, app)
+	if !handled || app.activeModal != nil {
+		t.Fatalf("expected modal to close on Esc")
+	}
+	// app.filterCash should still be what it was before (no_cash), NOT negative
+	if app.filterCash != calendar.CashModeNoCash {
+		t.Fatalf("expected app.filterCash to remain no_cash after Esc, got %s", app.filterCash)
+	}
+}
+
+func TestModalVisualOutputLive(t *testing.T) {
+	app := newTestApp(t)
+
+	_ = app.svc.Add(models.Session{
+		ID:       "20261107190000",
+		Time:     "19:00",
+		Name:     "Валентина (воспитатель) +79242090682",
+		Type:     "Метание ножей",
+		Duration: 60,
+		Status:   "Завершено",
+		Cash:     0,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "20261109190000",
+		Time:     "19:00",
+		Name:     "+79242071337 (2 чел)",
+		Type:     "Стрельба из лука",
+		Duration: 60,
+		Status:   "Активно",
+		Cash:     2400,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "20261110190000",
+		Time:     "19:00",
+		Name:     "Аренда инвентаря (расход)",
+		Type:     "Инвентарь",
+		Duration: 60,
+		Status:   "Завершено",
+		Cash:     -600,
+	})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	screen := NewScreen(100, 30)
+	modal := NewModalFilter(app)
+	modal.tab = 2 // Tab 2: Cash & Series
+	modal.Draw(screen)
+
+	output := screen.PlainString()
+	t.Logf("Rendered TUI Screen:\n%s", output)
+
+	// Also render the main view right panel
+	screenMain := NewScreen(100, 30)
+	app.cursorIdx = 0
+	app.renderInspector(screenMain, 70, 0, 30, 30)
+	rightOutput := screenMain.PlainString()
+	t.Logf("Rendered Right Panel:\n%s", rightOutput)
+}
+
+func TestModalSessionFormCursorNavigation(t *testing.T) {
+	app := newTestApp(t)
+	_ = app.svc.Add(models.Session{ID: "20261015100000", Time: "10:00", Name: "Тест", Type: "Бизнес", Duration: 60})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	m := NewModalSessionForm(nil, "15.10.2026")
+	m.fieldIdx = 2 // Name field
+	m.name = "Тест"
+	m.cursorPos = len([]rune(m.name)) // 4
+
+	// 1. Move left
+	m.HandleKey(Key{Type: KeyLeft}, app)
+	if m.cursorPos != 3 {
+		t.Fatalf("expected cursorPos 3 after KeyLeft, got %d", m.cursorPos)
+	}
+
+	m.HandleKey(Key{Type: KeyLeft}, app)
+	if m.cursorPos != 2 {
+		t.Fatalf("expected cursorPos 2 after KeyLeft, got %d", m.cursorPos)
+	}
+
+	// 2. Insert rune 'X' at position 2 -> "ТеXст"
+	m.HandleKey(Key{Type: KeyRune, Rune: 'X'}, app)
+	if m.name != "ТеXст" {
+		t.Fatalf("expected name 'ТеXст', got %q", m.name)
+	}
+	if m.cursorPos != 3 {
+		t.Fatalf("expected cursorPos 3 after insert, got %d", m.cursorPos)
+	}
+
+	// 3. Backspace deletes 'X' -> "Тест"
+	m.HandleKey(Key{Type: KeyBackspace}, app)
+	if m.name != "Тест" {
+		t.Fatalf("expected name 'Тест' after backspace, got %q", m.name)
+	}
+	if m.cursorPos != 2 {
+		t.Fatalf("expected cursorPos 2 after backspace, got %d", m.cursorPos)
+	}
+
+	// 4. Move right
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if m.cursorPos != 3 {
+		t.Fatalf("expected cursorPos 3, got %d", m.cursorPos)
+	}
+	if m.pickerOpen {
+		t.Fatalf("picker should NOT open when moving cursor mid-string")
+	}
+
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if m.cursorPos != 4 {
+		t.Fatalf("expected cursorPos 4, got %d", m.cursorPos)
+	}
+	if m.pickerOpen {
+		t.Fatalf("picker should NOT open just arriving at the end")
+	}
+
+	// 5. Press KeyRight again at the very end -> now opens dropdown picker
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if !m.pickerOpen {
+		t.Fatalf("expected pickerOpen == true when KeyRight pressed at end of string")
+	}
+}
+
+func TestModalQuickEditFieldCursorNavigation(t *testing.T) {
+	app := newTestApp(t)
+	_ = app.svc.Add(models.Session{ID: "20261015100000", Time: "10:00", Name: "Заказ", Type: "Бизнес", Duration: 60})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	m := NewModalQuickEditField("test-id")
+	m.selected = 0 // Name
+	m.stepInput = true
+	m.value = "Заказ"
+	m.cursorPos = len([]rune(m.value)) // 5
+
+	// Move left
+	m.HandleKey(Key{Type: KeyLeft}, app)
+	if m.cursorPos != 4 {
+		t.Fatalf("expected cursorPos 4, got %d", m.cursorPos)
+	}
+
+	// Move right back to end
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if m.cursorPos != 5 {
+		t.Fatalf("expected cursorPos 5, got %d", m.cursorPos)
+	}
+	if m.pickerOpen {
+		t.Fatalf("picker should NOT open on just moving to end")
+	}
+
+	// Move right at end -> opens picker
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if !m.pickerOpen {
+		t.Fatalf("expected pickerOpen == true on KeyRight at end")
+	}
+}
+
+func TestModalSessionFormRepeatSpecificDays(t *testing.T) {
+	app := newTestApp(t)
+	m := NewModalSessionForm(nil, "09.11.2026") // Monday
+	m.fieldIdx = 8                              // Repeat field
+
+	// Open repeat dropdown
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if !m.pickerOpen {
+		t.Fatalf("expected repeat picker to be open")
+	}
+
+	// Select option 6: "Пн, Вт, Пт (w)"
+	m.pickerIdx = 6
+	m.HandleKey(Key{Type: KeyEnter}, app)
+	if m.repeatStr != "w" {
+		t.Fatalf("expected repeatStr == 'w', got %q", m.repeatStr)
+	}
+	if len(m.repeatDays) != 3 || m.repeatDays[0] != 1 || m.repeatDays[1] != 2 || m.repeatDays[2] != 5 {
+		t.Fatalf("expected repeatDays [1, 2, 5], got %v", m.repeatDays)
+	}
+
+	// Save and check created sessions
+	m.name = "Иван (серия)"
+	m.fieldIdx = 2
+	s := NewScreen(80, 25)
+	m.Draw(s)
+	t.Logf("Rendered Session Form with specific days:\n%s", s.PlainString())
+
+	ok := m.save(app)
+	if !ok {
+		t.Fatalf("save failed")
+	}
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	// All sessions should only fall on Mon (1), Tue (2), or Fri (5)
+	if len(app.sessions) < 2 {
+		t.Fatalf("expected multiple repeat sessions, got %d", len(app.sessions))
+	}
+	for _, s := range app.sessions {
+		d, err := time.Parse("2006-01-02", s.Date())
+		if err != nil {
+			t.Fatalf("failed to parse date: %v", err)
+		}
+		wd := int(d.Weekday())
+		if wd == 0 {
+			wd = 7
+		}
+		if wd != 1 && wd != 2 && wd != 5 {
+			t.Fatalf("session %s on %s has weekday %d, expected 1, 2, or 5", s.ID, s.Date(), wd)
+		}
+	}
+}
+
+func TestModalStatusPickerWithColor(t *testing.T) {
+	app := newTestApp(t)
+	sess := models.Session{
+		ID:       "2026111001",
+		Time:     "10:00",
+		Name:     "Встреча с инвестором",
+		Status:   "Активно",
+		Duration: 60,
+	}
+	_ = app.svc.Add(sess)
+
+	p := NewModalStatusPicker(nil, "Активно", sess.ID)
+	// Press '+' to activate custom status input
+	p.HandleKey(Key{Type: KeyRune, Rune: '+'}, app)
+	if !p.isCustomInput {
+		t.Fatalf("expected isCustomInput == true after '+'")
+	}
+
+	// Type custom status "Срочно"
+	for _, r := range "Срочно" {
+		p.HandleKey(Key{Type: KeyRune, Rune: r}, app)
+	}
+
+	// Tab to focus color section
+	p.HandleKey(Key{Type: KeyTab}, app)
+	if p.customFocused != 1 {
+		t.Fatalf("expected customFocused == 1 after Tab")
+	}
+
+	// Press '5' to pick Red (#ef4444)
+	p.HandleKey(Key{Type: KeyRune, Rune: '5'}, app)
+	if p.chosenColor != "#ef4444" {
+		t.Fatalf("expected chosenColor == '#ef4444', got %q", p.chosenColor)
+	}
+
+	// Press Enter to save and apply
+	p.HandleKey(Key{Type: KeyEnter}, app)
+
+	updated, ok := app.svc.ByID(sess.ID)
+	if !ok || updated.Status != "Срочно" {
+		t.Fatalf("expected session status 'Срочно', got %q", updated.Status)
+	}
+
+	// Check status color saved in config
+	if app.cfg.GetStatusColor("Срочно") != "#ef4444" {
+		t.Fatalf("expected status color '#ef4444' in config, got %q", app.cfg.GetStatusColor("Срочно"))
+	}
+}
+
+func TestShiftUToggleStatsCount(t *testing.T) {
+	app := newTestApp(t)
+	sess := models.Session{
+		ID:       "2026111002",
+		Time:     "11:00",
+		Name:     "Черновик записи",
+		Type:     "Разное",
+		Status:   "Активно",
+		Duration: 60,
+		Cash:     500,
+	}
+	_ = app.svc.Add(sess)
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	if len(app.sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(app.sessions))
+	}
+	if app.sessions[0].NoStats {
+		t.Fatalf("expected NoStats == false by default")
+	}
+	if app.cachedStats.ExcludedCount != 0 {
+		t.Fatalf("expected ExcludedCount == 0, got %d", app.cachedStats.ExcludedCount)
+	}
+
+	// Press Shift+U ('U') to toggle stats accounting
+	app.handleKey(Key{Type: KeyRune, Rune: 'U'})
+
+	// Verify session now has NoStats == true
+	updated, ok := app.svc.ByID(sess.ID)
+	if !ok || !updated.NoStats {
+		t.Fatalf("expected updated session to have NoStats == true")
+	}
+	if app.cachedStats.ExcludedCount != 1 {
+		t.Fatalf("expected ExcludedCount == 1, got %d", app.cachedStats.ExcludedCount)
+	}
+	if app.cachedStats.TotalCash != 0 {
+		t.Fatalf("expected TotalCash == 0 when session excluded from stats, got %v", app.cachedStats.TotalCash)
+	}
+
+	// Press Shift+U ('U') again to toggle back
+	app.handleKey(Key{Type: KeyRune, Rune: 'U'})
+	updated2, ok := app.svc.ByID(sess.ID)
+	if !ok || updated2.NoStats {
+		t.Fatalf("expected session NoStats == false after second toggle")
+	}
+	if app.cachedStats.TotalCash != 500 {
+		t.Fatalf("expected TotalCash == 500 restored, got %v", app.cachedStats.TotalCash)
+	}
+}
+
+func TestShiftCColorPicker(t *testing.T) {
+	app := newTestApp(t)
+	sess := models.Session{
+		ID:       "2026111003",
+		Time:     "12:00",
+		Name:     "Подсветка тест",
+		Type:     "Работа",
+		Status:   "Активно",
+		Duration: 30,
+	}
+	_ = app.svc.Add(sess)
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	// Press Shift+C to open color picker
+	app.handleKey(Key{Type: KeyRune, Rune: 'C'})
+	colorModal, ok := app.activeModal.(*ModalColorPicker)
+	if !ok {
+		t.Fatalf("expected activeModal to be *ModalColorPicker, got %T", app.activeModal)
+	}
+
+	// Pick color 2: Green (#22c55e)
+	colorModal.HandleKey(Key{Type: KeyRune, Rune: '2'}, app)
+
+	updated, ok := app.svc.ByID(sess.ID)
+	if !ok || updated.Color != "#22c55e" {
+		t.Fatalf("expected session Color == '#22c55e', got %q", updated.Color)
+	}
+
+	// Render feed and check that color bar is drawn
+	s := NewScreen(80, 25)
+	app.renderFeed(s, 0, 0, 80, 25)
+	out := s.PlainString()
+	if !strings.Contains(out, "▌") {
+		t.Fatalf("expected feed to contain color bar '▌', got:\n%s", out)
+	}
+}
+
+func TestModalFilterSubColAndStatsToggle(t *testing.T) {
+	app := newTestApp(t)
+	_ = app.svc.Add(models.Session{ID: "2026111001", Name: "Тренировка", Type: "Спорт", Duration: 60, Cash: 100})
+	_ = app.svc.Add(models.Session{ID: "2026111002", Name: "Кодинг", Type: "Работа", Duration: 120, Cash: 200})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	mf := NewModalFilter(app)
+	if mf.subCol != 0 {
+		t.Fatalf("expected initial subCol == 0, got %d", mf.subCol)
+	}
+
+	// Move right -> subCol becomes 1 (stats column)
+	mf.HandleKey(Key{Type: KeyRight}, app)
+	if mf.subCol != 1 {
+		t.Fatalf("expected subCol == 1 after KeyRight, got %d", mf.subCol)
+	}
+
+	// Press Space on subCol 1 -> toggles stats accounting for first type
+	tName := mf.types[mf.cursorTypes]
+	tKey := strings.ToLower(strings.TrimSpace(tName))
+	mf.HandleKey(Key{Type: KeySpace}, app)
+	if mf.typeStatsSelected[tKey] {
+		t.Fatalf("expected type %q to be excluded from stats, but it is selected in stats", tKey)
+	}
+
+	// Move left -> subCol becomes 0 (show column)
+	mf.HandleKey(Key{Type: KeyLeft}, app)
+	if mf.subCol != 0 {
+		t.Fatalf("expected subCol == 0 after KeyLeft, got %d", mf.subCol)
+	}
+
+	// Press Space on subCol 0 -> unchecks show
+	mf.HandleKey(Key{Type: KeySpace}, app)
+	if mf.typeSelected[tKey] {
+		t.Fatalf("expected type %q to be excluded from typeSelected after uncheck", tKey)
+	}
+
+	// Press Space again on subCol 0 -> checks show back
+	mf.HandleKey(Key{Type: KeySpace}, app)
+	if !mf.typeSelected[tKey] {
+		t.Fatalf("expected type %q to be restored in typeSelected", tKey)
+	}
+
+	// Press 'u' -> directly toggles stats column regardless of subCol
+	mf.HandleKey(Key{Type: KeyRune, Rune: 'u'}, app)
+	if !mf.typeStatsSelected[tKey] {
+		t.Fatalf("expected type %q stats to be toggled back", tKey)
+	}
+
+	// Render screen and verify both [✓] and [#] are visible in the filter
+	s := NewScreen(80, 25)
+	mf.Draw(s)
+	out := s.PlainString()
+	if !strings.Contains(out, "[#]") {
+		t.Fatalf("expected modal filter to display stats icon '[#]', got:\n%s", out)
+	}
+	if !strings.Contains(out, "[✓]") {
+		t.Fatalf("expected modal filter to display show icon '[✓]', got:\n%s", out)
+	}
+}
+
+func TestSidebarNavArrowFocusOnly(t *testing.T) {
+	app := newTestApp(t)
+	_ = app.svc.Add(models.Session{ID: "2026111001", Name: "Событие", Type: "Спорт", Duration: 60})
+	_ = app.svc.Save(app.ctx)
+
+	app.periodMode = "all"
+	app.reloadSessions()
+	app.focusPanel = PanelSidebar
+	app.sidebarIdx = 0
+
+	// 1. Moving down with arrow key does NOT change periodMode immediately
+	app.handleSidebarKey(Key{Type: KeyDown})
+	if app.sidebarIdx != 1 {
+		t.Fatalf("expected sidebarIdx == 1, got %d", app.sidebarIdx)
+	}
+	if app.periodMode != "all" {
+		t.Fatalf("expected periodMode to remain 'all' when navigating with arrows, got %q", app.periodMode)
+	}
+
+	app.handleSidebarKey(Key{Type: KeyDown})
+	if app.sidebarIdx != 2 {
+		t.Fatalf("expected sidebarIdx == 2, got %d", app.sidebarIdx)
+	}
+	if app.periodMode != "all" {
+		t.Fatalf("expected periodMode to remain 'all' when navigating with arrows, got %q", app.periodMode)
+	}
+
+	// 2. Pressing Enter confirms the focused selection
+	app.handleSidebarKey(Key{Type: KeyEnter})
+	if app.periodMode != "week" {
+		t.Fatalf("expected periodMode == 'week' after pressing Enter on index 2, got %q", app.periodMode)
+	}
+
+	// 3. Pressing number key '1' immediately switches to 'all'
+	app.handleKey(Key{Type: KeyRune, Rune: '1'})
+	if app.periodMode != "all" {
+		t.Fatalf("expected periodMode == 'all' after pressing '1', got %q", app.periodMode)
+	}
+	if app.sidebarIdx != 0 {
+		t.Fatalf("expected sidebarIdx == 0 after pressing '1', got %d", app.sidebarIdx)
+	}
+}
+
+func TestTUISidebarStatusesCashAndSeries(t *testing.T) {
+	app := newTestApp(t)
+
+	_ = app.svc.Add(models.Session{
+		ID: "2026111001", Time: "10:00", Duration: 60, Name: "Работа 1", Type: "Работа", Status: "Активно", Cash: 500,
+	})
+	_ = app.svc.Add(models.Session{
+		ID: "2026111002", Time: "12:00", Duration: 30, Name: "Обед", Type: "Личное", Status: "Завершено", Cash: -150,
+	})
+	_ = app.svc.Add(models.Session{
+		ID: "2026111003", Time: "15:00", Duration: 45, Name: "Чтение", Type: "Хобби", Status: "В процессе", Cash: 0,
+	})
+	_ = app.svc.Save(app.ctx)
+
+	app.focusPanel = PanelSidebar
+	app.periodMode = "all"
+	app.reloadSessions()
+
+	types := app.getAvailableTypes()
+	statuses := app.getFilterStatuses()
+	numPresets := 5
+	catStart := numPresets
+	catEnd := catStart + len(types)
+	statusStart := catEnd
+	statusEnd := statusStart + len(statuses)
+	cashStart := statusEnd
+	cashEnd := cashStart + 5
+	seriesStart := cashEnd
+	seriesEnd := seriesStart + 3
+	_ = seriesEnd
+	_ = catEnd
+
+	// 1. Navigate to Status section and toggle Show filter
+	if len(statuses) > 0 {
+		app.sidebarIdx = statusStart
+		targetStatus := statuses[0]
+		// Status is active by default. Press Space to uncheck:
+		app.handleSidebarKey(Key{Type: KeySpace})
+		if app.isStatusFilterActive(targetStatus) {
+			t.Fatalf("expected status %q to be inactive after pressing Space", targetStatus)
+		}
+
+		// Press Space again to re-check:
+		app.handleSidebarKey(Key{Type: KeySpace})
+		if !app.isStatusFilterActive(targetStatus) {
+			t.Fatalf("expected status %q to be active after second Space", targetStatus)
+		}
+
+		// Press 'u' to toggle stats filter off
+		app.handleSidebarKey(Key{Type: KeyRune, Rune: 'u'})
+		if app.isStatusStatsFilterActive(targetStatus) {
+			t.Fatalf("expected status %q to be excluded from stats filter", targetStatus)
+		}
+
+		// Toggle back with 'u'
+		app.handleSidebarKey(Key{Type: KeyRune, Rune: 'u'})
+		if !app.isStatusStatsFilterActive(targetStatus) {
+			t.Fatalf("expected status %q stats filter to be restored", targetStatus)
+		}
+	}
+
+	// 2. Navigate to Cash section and select options
+	app.sidebarIdx = cashStart + 2 // "positive"
+	app.handleSidebarKey(Key{Type: KeyEnter})
+	if app.filterCash != "positive" {
+		t.Fatalf("expected filterCash == 'positive', got %q", app.filterCash)
+	}
+	for _, s := range app.sessions {
+		if s.Cash <= 0 {
+			t.Fatalf("expected only cash > 0, got session with cash %f", s.Cash)
+		}
+	}
+
+	app.sidebarIdx = cashStart + 4 // "no_cash"
+	app.handleSidebarKey(Key{Type: KeySpace})
+	if app.filterCash != "no_cash" {
+		t.Fatalf("expected filterCash == 'no_cash', got %q", app.filterCash)
+	}
+	for _, s := range app.sessions {
+		if s.Cash != 0 {
+			t.Fatalf("expected only cash == 0, got session with cash %f", s.Cash)
+		}
+	}
+
+	// 3. Navigate to Series section
+	app.sidebarIdx = seriesStart + 1 // "series_only"
+	app.handleSidebarKey(Key{Type: KeyEnter})
+	if app.filterSeries != "series_only" {
+		t.Fatalf("expected filterSeries == 'series_only', got %q", app.filterSeries)
+	}
+
+	// 4. Test Esc clears all filters
+	app.handleSidebarKey(Key{Type: KeyEsc})
+	if app.hasActiveFilters() {
+		t.Fatalf("expected Esc to clear all filters")
+	}
+	if app.filterCash != "all" || app.filterSeries != "all" {
+		t.Fatalf("expected cash and series filters reset to 'all'")
+	}
+
+	// 5. Render test with scrolling
+	sWide := NewScreen(80, 40)
+	app.renderPresetsBox(sWide, 0, 0, 30, 40)
+	outWide := sWide.PlainString()
+	if !strings.Contains(outWide, "Категории") {
+		t.Errorf("expected wide render to contain 'Категории'")
+	}
+	if !strings.Contains(outWide, "Статусы") {
+		t.Errorf("expected wide render to contain 'Статусы'")
+	}
+	if !strings.Contains(outWide, "Кэш") {
+		t.Errorf("expected wide render to contain 'Кэш'")
+	}
+	if !strings.Contains(outWide, "Повторы") {
+		t.Errorf("expected wide render to contain 'Повторы'")
+	}
+
+	// 6. Test constrained height scrolling to Series section
+	sShort := NewScreen(80, 15)
+	app.sidebarIdx = seriesEnd - 1 // bottom-most item in Series
+	app.renderPresetsBox(sShort, 0, 0, 30, 15)
+	outShort := sShort.PlainString()
+	if !strings.Contains(outShort, "Повторы") {
+		t.Errorf("expected short scrolled render to contain 'Повторы' when cursor is on series")
+	}
+}
+
+func TestTUIRightPanelStatsAndNavigation(t *testing.T) {
+	app := newTestApp(t)
+	app.width = 120
+	app.height = 35
+
+	// Add test sessions across different categories with cash & stats accounting
+	_ = app.svc.Add(models.Session{
+		ID:       "20261101100000",
+		Time:     "10:00",
+		Name:     "Разработка ядра",
+		Type:     "Разработка",
+		Duration: 120, // 2h
+		Cash:     5000,
+		Status:   "Активно",
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "20261101140000",
+		Time:     "14:00",
+		Name:     "Встреча с клиентом",
+		Type:     "Встречи",
+		Duration: 60, // 1h
+		Cash:     1500,
+		Status:   "Завершено",
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "20261102100000",
+		Time:     "10:00",
+		Name:     "Черновик без учета",
+		Type:     "Разработка",
+		Duration: 90,
+		Cash:     0,
+		Status:   "В процессе",
+		NoStats:  true, // Excluded from stats
+	})
+	_ = app.svc.Save(app.ctx)
+
+	app.periodMode = "all"
+	app.reloadSessions()
+	app.focusPanel = PanelFeed
+	app.cursorIdx = 0
+
+	// 1. Verify Right Panel rendering contains both Inspector and Statistics
+	s := NewScreen(120, 35)
+	app.renderRightPanel(s, 80, 2, 38, 30)
+	out := s.PlainString()
+
+	if !strings.Contains(out, "Карточка записи") {
+		t.Errorf("expected right panel to render 'Карточка записи', got:\n%s", out)
+	}
+	if !strings.Contains(out, "Статистика") {
+		t.Errorf("expected right panel to render 'Статистика', got:\n%s", out)
+	}
+	if !strings.Contains(out, "Время по типам") {
+		t.Errorf("expected right panel to render 'Время по типам', got:\n%s", out)
+	}
+	if !strings.Contains(out, "Разработка") || !strings.Contains(out, "Встречи") {
+		t.Errorf("expected categories in statistics, got:\n%s", out)
+	}
+	if !strings.Contains(out, "█") {
+		t.Errorf("expected progress bar track in statistics, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Кэш:") {
+		t.Errorf("expected strictly 'Кэш:' in statistics, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Не учтено:") {
+		t.Errorf("expected uncounted notice in statistics, got:\n%s", out)
+	}
+
+	// 2. Navigation tests in wide mode:
+	// Feed -> KeyRight -> Inspector
+	app.focusPanel = PanelFeed
+	app.handleFeedKey(Key{Type: KeyRight})
+	if app.focusPanel != PanelInspector {
+		t.Fatalf("expected focusPanel == PanelInspector after KeyRight from Feed, got %d", app.focusPanel)
+	}
+
+	// Inspector -> KeyDown -> Stats
+	app.handleInspectorKey(Key{Type: KeyDown})
+	if app.focusPanel != PanelStats {
+		t.Fatalf("expected focusPanel == PanelStats after KeyDown from Inspector, got %d", app.focusPanel)
+	}
+
+	// Stats -> KeyUp -> Inspector
+	app.handleStatsKey(Key{Type: KeyUp})
+	if app.focusPanel != PanelInspector {
+		t.Fatalf("expected focusPanel == PanelInspector after KeyUp from Stats, got %d", app.focusPanel)
+	}
+
+	// Inspector -> KeyDown -> Stats -> KeyLeft -> Feed
+	app.handleInspectorKey(Key{Type: KeyDown})
+	app.handleStatsKey(Key{Type: KeyLeft})
+	if app.focusPanel != PanelFeed {
+		t.Fatalf("expected focusPanel == PanelFeed after KeyLeft from Stats, got %d", app.focusPanel)
+	}
+
+	// 3. Tab cycling in wide mode: Calendar(0) -> Sidebar(1) -> Feed(2) -> Inspector(3) -> Stats(4) -> Calendar(0)
+	app.focusPanel = PanelCalendar
+	app.handleKey(Key{Type: KeyTab})
+	if app.focusPanel != PanelSidebar {
+		t.Fatalf("expected PanelSidebar after Tab from Calendar, got %d", app.focusPanel)
+	}
+	app.handleKey(Key{Type: KeyTab})
+	if app.focusPanel != PanelFeed {
+		t.Fatalf("expected PanelFeed after Tab from Sidebar, got %d", app.focusPanel)
+	}
+	app.handleKey(Key{Type: KeyTab})
+	if app.focusPanel != PanelInspector {
+		t.Fatalf("expected PanelInspector after Tab from Feed, got %d", app.focusPanel)
+	}
+	app.handleKey(Key{Type: KeyTab})
+	if app.focusPanel != PanelStats {
+		t.Fatalf("expected PanelStats after Tab from Inspector, got %d", app.focusPanel)
+	}
+	app.handleKey(Key{Type: KeyTab})
+	if app.focusPanel != PanelCalendar {
+		t.Fatalf("expected PanelCalendar after Tab from Stats, got %d", app.focusPanel)
+	}
+
+	// 4. BackTab cycling in reverse
+	app.handleKey(Key{Type: KeyBackTab})
+	if app.focusPanel != PanelStats {
+		t.Fatalf("expected PanelStats after BackTab from Calendar, got %d", app.focusPanel)
+	}
+	app.handleKey(Key{Type: KeyBackTab})
+	if app.focusPanel != PanelInspector {
+		t.Fatalf("expected PanelInspector after BackTab from Stats, got %d", app.focusPanel)
+	}
+
+	// 5. Uncounted filter toggle with 'o' inside Stats panel
+	app.focusPanel = PanelStats
+	app.handleStatsKey(Key{Type: KeyRune, Rune: 'o'})
+	if !app.onlyUncounted {
+		t.Fatalf("expected app.onlyUncounted == true after pressing 'o' in stats")
+	}
+	if len(app.sessions) != 1 || app.sessions[0].Name != "Черновик без учета" {
+		t.Fatalf("expected only 1 uncounted session displayed, got %d sessions", len(app.sessions))
+	}
+	app.handleStatsKey(Key{Type: KeyRune, Rune: 'o'})
+	if app.onlyUncounted {
+		t.Fatalf("expected app.onlyUncounted == false after pressing 'o' again")
+	}
+	if len(app.sessions) != 3 {
+		t.Fatalf("expected 3 sessions restored, got %d", len(app.sessions))
+	}
+}
+
+func TestTUIStatsAccountingHotkeyU(t *testing.T) {
+	app := newTestApp(t)
+	app.width = 120
+	app.height = 35
+
+	_ = app.svc.Add(models.Session{
+		ID:       "20261110120000",
+		Time:     "12:00",
+		Name:     "Тестовая задача",
+		Type:     "Разработка",
+		Duration: 60,
+		Status:   "Активно",
+		NoStats:  false,
+	})
+	_ = app.svc.Save(app.ctx)
+	app.periodMode = "all"
+	app.reloadSessions()
+	app.focusPanel = PanelFeed
+	app.cursorIdx = 0
+
+	// 1. Pressing lowercase 'u' in Feed toggles accounting (NoStats -> true)
+	app.handleKey(Key{Type: KeyRune, Rune: 'u'})
+	if strings.Contains(app.statusMsg, "Нет действий для отмены") {
+		t.Fatalf("conflict detected: 'u' triggered undo instead of stats accounting toggle! StatusMsg: %q", app.statusMsg)
+	}
+	if !strings.Contains(app.statusMsg, "Учёт в статистике: выключен") {
+		t.Fatalf("expected status message about stats accounting disabled, got %q", app.statusMsg)
+	}
+	s1, _ := app.svc.ByID("20261110120000")
+	if !s1.NoStats {
+		t.Fatalf("expected s1.NoStats == true after 'u'")
+	}
+
+	// 2. Pressing Russian 'г' in Feed toggles accounting back (NoStats -> false)
+	app.handleKey(Key{Type: KeyRune, Rune: 'г'})
+	if strings.Contains(app.statusMsg, "Нет действий для отмены") {
+		t.Fatalf("conflict detected: 'г' triggered undo instead of stats accounting toggle! StatusMsg: %q", app.statusMsg)
+	}
+	if !strings.Contains(app.statusMsg, "Учёт в статистике: включён") {
+		t.Fatalf("expected status message about stats accounting enabled, got %q", app.statusMsg)
+	}
+	s2, _ := app.svc.ByID("20261110120000")
+	if s2.NoStats {
+		t.Fatalf("expected s2.NoStats == false after 'г'")
+	}
+
+	// 3. Pressing '#' also toggles stats accounting
+	app.handleKey(Key{Type: KeyRune, Rune: '#'})
+	s3, _ := app.svc.ByID("20261110120000")
+	if !s3.NoStats {
+		t.Fatalf("expected s3.NoStats == true after '#'")
+	}
+
+	// 4. Test Undo via 'z' and 'KeyCtrlZ'
+	app.handleKey(Key{Type: KeyRune, Rune: 'z'})
+	s4, _ := app.svc.ByID("20261110120000")
+	if s4.NoStats {
+		t.Fatalf("expected s4.NoStats == false restored via Undo ('z')")
+	}
+
+	app.handleKey(Key{Type: KeyCtrlZ})
+	// Should undo previous state (or show status msg if stack empty)
+	if !strings.Contains(app.statusMsg, "Отменено:") && !strings.Contains(app.statusMsg, "Нет действий для отмены") {
+		t.Fatalf("expected undo confirmation or empty notice after KeyCtrlZ, got %q", app.statusMsg)
+	}
+
+	// 5. When in PanelSidebar on a category, 'u' toggles category filter accounting
+	app.focusPanel = PanelSidebar
+	app.sidebarIdx = 5 // First category in sidebar (catStart = 5)
+	app.handleKey(Key{Type: KeyRune, Rune: 'u'})
+	if strings.Contains(app.statusMsg, "Нет действий для отмены") {
+		t.Fatalf("conflict in sidebar: 'u' triggered undo instead of category accounting toggle! StatusMsg: %q", app.statusMsg)
+	}
+	if !strings.Contains(app.statusMsg, "статистик") {
+		t.Fatalf("expected sidebar stats accounting status message, got %q", app.statusMsg)
+	}
+}
+
+func TestTUIDefaultAllFiltersSelectedAndNoneShowsNothing(t *testing.T) {
+	app := newTestApp(t)
+
+	_ = app.svc.Add(models.Session{
+		ID:       "2026111001",
+		Time:     "09:00",
+		Name:     "Работа над задачей",
+		Type:     "Работа",
+		Duration: 60,
+		Status:   "В процессе",
+		Cash:     100,
+	})
+	_ = app.svc.Add(models.Session{
+		ID:       "2026111002",
+		Time:     "11:00",
+		Name:     "Тренировка",
+		Type:     "Спорт",
+		Duration: 45,
+		Status:   "Завершено",
+		Cash:     0,
+	})
+	_ = app.svc.Save(app.ctx)
+
+	app.periodMode = "all"
+	app.focusPanel = PanelSidebar
+	app.reloadSessions()
+
+	// 1. Verify default state: all sessions visible
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected all 2 sessions visible initially, got %d", len(app.sessions))
+	}
+	if app.hasActiveFilters() {
+		t.Fatalf("expected no restrictive filter applied initially (nil maps)")
+	}
+
+	// 2. Render presets/sidebar box and check visual representation:
+	// By default, both [✓] and [#] must be rendered for categories and statuses
+	screen := NewScreen(80, 25)
+	app.renderPresetsBox(screen, 0, 0, 30, 20)
+	sbText := screen.PlainString()
+
+	if !strings.Contains(sbText, "[✓][#] Работа") {
+		t.Fatalf("expected 'Работа' to have both [✓] and [#] shown by default in sidebar, got:\n%s", sbText)
+	}
+	if !strings.Contains(sbText, "[✓][#] Спорт") {
+		t.Fatalf("expected 'Спорт' to have both [✓] and [#] shown by default in sidebar, got:\n%s", sbText)
+	}
+	if !strings.Contains(sbText, "[✓][#] В процессе") {
+		t.Fatalf("expected status 'В процессе' to have both [✓] and [#] shown by default in sidebar, got:\n%s", sbText)
+	}
+
+	// 3. Uncheck 'Работа' via sidebar Space
+	types := app.getAvailableTypes()
+	catStart := 5
+	rabotaIdx := -1
+	sportIdx := -1
+	for i, tName := range types {
+		if tName == "Работа" {
+			rabotaIdx = catStart + i
+		}
+		if tName == "Спорт" {
+			sportIdx = catStart + i
+		}
+	}
+	if rabotaIdx == -1 || sportIdx == -1 {
+		t.Fatalf("could not find 'Работа' or 'Спорт' in types: %v", types)
+	}
+
+	app.sidebarIdx = rabotaIdx
+	app.handleSidebarKey(Key{Type: KeySpace})
+
+	if app.isTypeFilterActive("Работа") {
+		t.Fatalf("expected 'Работа' to be inactive after toggle")
+	}
+	if !app.isTypeFilterActive("Спорт") {
+		t.Fatalf("expected 'Спорт' to remain active after toggling 'Работа'")
+	}
+	if len(app.sessions) != 1 || app.sessions[0].Type != "Спорт" {
+		t.Fatalf("expected only 1 session ('Спорт') after unchecking 'Работа', got %d", len(app.sessions))
+	}
+
+	// 4. Uncheck ALL categories via sidebar Space -> ALL categories unchecked!
+	for i, tName := range types {
+		if app.isTypeFilterActive(tName) {
+			app.sidebarIdx = catStart + i
+			app.handleSidebarKey(Key{Type: KeySpace})
+		}
+	}
+
+	// When all categories are unchecked, NOTHING must be shown (0 records)!
+	if len(app.sessions) != 0 {
+		t.Fatalf("expected 0 sessions shown when all categories unchecked, got %d", len(app.sessions))
+	}
+
+	// 5. Esc clears filters back to default (all selected, all records visible)
+	app.handleSidebarKey(Key{Type: KeyEsc})
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected all 2 sessions restored after Esc, got %d", len(app.sessions))
+	}
+	if !app.isTypeFilterActive("Работа") || !app.isTypeFilterActive("Спорт") {
+		t.Fatalf("expected all categories active after Esc")
+	}
+
+	// 6. Test ModalFilter defaults and empty selection
+	modal := NewModalFilter(app)
+	// Modal must have both types selected by default
+	if !modal.typeSelected["работа"] || !modal.typeSelected["спорт"] {
+		t.Fatalf("expected ModalFilter to initialize with all types selected, got: %v", modal.typeSelected)
+	}
+	if !modal.typeStatsSelected["работа"] || !modal.typeStatsSelected["спорт"] {
+		t.Fatalf("expected ModalFilter to initialize with all type stats selected, got: %v", modal.typeStatsSelected)
+	}
+
+	// Press 'n' in modal -> unselects all types
+	modal.HandleKey(Key{Type: KeyRune, Rune: 'n'}, app)
+	if len(modal.typeSelected) != 0 {
+		t.Fatalf("expected typeSelected to be empty after 'n', got %d", len(modal.typeSelected))
+	}
+	// Apply empty selection via Enter
+	modal.HandleKey(Key{Type: KeyEnter}, app)
+	if len(app.sessions) != 0 {
+		t.Fatalf("expected 0 sessions when applying empty selection from ModalFilter, got %d", len(app.sessions))
+	}
+
+	// Reopen modal, press 'c' (clear/select all), and apply
+	modal2 := NewModalFilter(app)
+	modal2.HandleKey(Key{Type: KeyRune, Rune: 'c'}, app)
+	modal2.HandleKey(Key{Type: KeyEnter}, app)
+	if len(app.sessions) != 2 {
+		t.Fatalf("expected all 2 sessions restored after 'c' in ModalFilter, got %d", len(app.sessions))
+	}
+}
+
+func TestTUIFilterPersistenceAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	_ = config.Save(context.Background(), cfgPath, cfg)
+
+	svc, err := calendar.NewService(context.Background(), dir, "mycal", models.SplitNone)
+	if err != nil {
+		t.Fatalf("failed to create service: %v", err)
+	}
+
+	_ = svc.Add(models.Session{ID: "2026111001", Name: "Работа 1", Type: "Работа", Cash: 100})
+	_ = svc.Add(models.Session{ID: "2026111002", Name: "Спорт 1", Type: "Спорт", Cash: -50})
+	_ = svc.Add(models.Session{ID: "2026111003", Name: "Серия", Type: "Работа", SeriesID: "rep123", Cash: 0})
+	_ = svc.Save(context.Background())
+
+	// 1. Create first App instance
+	app1 := NewApp(svc, cfg, cfgPath, "vTest")
+	app1.focusPanel = PanelSidebar
+
+	// Apply filter: toggle off "Работа", set cash to "positive", set series to "series_only"
+	app1.toggleTypeFilter("Работа")
+	app1.filterCash = "positive"
+	app1.filterSeries = "series_only"
+	app1.reloadSessions()
+	app1.persistFilterState()
+
+	if app1.cfg.LastFilter == nil {
+		t.Fatalf("expected app1.cfg.LastFilter to be non-nil")
+	}
+	if app1.cfg.LastFilter.CashMode != "positive" {
+		t.Fatalf("expected CashMode positive, got %s", app1.cfg.LastFilter.CashMode)
+	}
+
+	// 2. Reload config from disk to simulate application restart
+	reloadedCfg, err := config.Load(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("failed to reload config from disk: %v", err)
+	}
+	if reloadedCfg.LastFilter == nil {
+		t.Fatalf("expected LastFilter to be persisted to disk")
+	}
+	if reloadedCfg.LastFilter.CashMode != "positive" {
+		t.Fatalf("expected persisted CashMode positive, got %s", reloadedCfg.LastFilter.CashMode)
+	}
+
+	// 3. Create second App instance with reloaded config (simulating new run)
+	app2 := NewApp(svc, reloadedCfg, cfgPath, "vTest")
+	if !app2.hasActiveFilters() {
+		t.Fatalf("expected app2 to have active filters restored from disk")
+	}
+	if app2.isTypeFilterActive("Работа") {
+		t.Fatalf("expected 'Работа' to remain inactive in app2")
+	}
+	if !app2.isTypeFilterActive("Спорт") {
+		t.Fatalf("expected 'Спорт' to be active in app2")
+	}
+	if app2.filterCash != "positive" {
+		t.Fatalf("expected filterCash == positive in app2, got %s", app2.filterCash)
+	}
+	if app2.filterSeries != "series_only" {
+		t.Fatalf("expected filterSeries == series_only in app2, got %s", app2.filterSeries)
+	}
+
+	// 4. Reset filters on app2
+	app2.clearAllFilters()
+	if app2.hasActiveFilters() {
+		t.Fatalf("expected no active filters after clearAllFilters")
+	}
+
+	// 5. Reload config from disk again - should reflect cleared filters
+	reloadedCfg2, _ := config.Load(context.Background(), cfgPath)
+	app3 := NewApp(svc, reloadedCfg2, cfgPath, "vTest")
+	if app3.hasActiveFilters() {
+		t.Fatalf("expected app3 to have clean filters restored")
+	}
+}
+
+func TestTUIResetFilterLikeInWeb(t *testing.T) {
+	app := newTestApp(t)
+
+	_ = app.svc.Add(models.Session{ID: "2026111001", Name: "Дело 1", Type: "Работа", Cash: 100})
+	_ = app.svc.Add(models.Session{ID: "2026111002", Name: "Дело 2", Type: "Спорт", Cash: -50})
+	_ = app.svc.Save(app.ctx)
+
+	app.focusPanel = PanelSidebar
+	app.reloadSessions()
+
+	// Initially no restrictive filters active
+	if app.hasActiveFilters() {
+		t.Fatalf("expected no active filters initially")
+	}
+
+	// Render sidebar box initially - no "✕ Сброс" should appear
+	screen1 := NewScreen(80, 25)
+	app.renderPresetsBox(screen1, 0, 0, 30, 20)
+	sbText1 := screen1.PlainString()
+	if strings.Contains(sbText1, "✕ Сброс") {
+		t.Fatalf("did not expect '✕ Сброс' initially, got:\n%s", sbText1)
+	}
+
+	// Uncheck "Работа" to activate filter
+	app.toggleTypeFilter("Работа")
+	if !app.hasActiveFilters() {
+		t.Fatalf("expected active filters after toggling 'Работа'")
+	}
+
+	// 1. Check sidebar header and visual rows for reset button/item like in web
+	screen2 := NewScreen(80, 40)
+	app.renderPresetsBox(screen2, 0, 0, 30, 35)
+	sbText2 := screen2.PlainString()
+	if !strings.Contains(sbText2, "✕ Сброс") {
+		t.Fatalf("expected '✕ Сброс' in sidebar header when filters active, got:\n%s", sbText2)
+	}
+	if !strings.Contains(sbText2, "✕ Сбросить всё") {
+		t.Fatalf("expected '✕ Сбросить всё' item in sidebar visual rows, got:\n%s", sbText2)
+	}
+
+	// 2. Check feed box header and footer hints for reset
+	screenFeed := NewScreen(80, 25)
+	app.renderFeed(screenFeed, 0, 0, 80, 10)
+	feedText := screenFeed.PlainString()
+	if !strings.Contains(feedText, "✕ Сброс [Esc]") {
+		t.Fatalf("expected '✕ Сброс [Esc]' on feed box border, got:\n%s", feedText)
+	}
+
+	_, wideHints := app.layoutFooter()
+	foundFooterReset := false
+	for _, line := range wideHints {
+		for _, item := range line {
+			if item.key == "[Esc]" && item.desc == "✕ Сброс" {
+				foundFooterReset = true
+				break
+			}
+		}
+	}
+	if !foundFooterReset {
+		t.Fatalf("expected '[Esc] ✕ Сброс' hint in footer")
+	}
+
+	// 3. Test resetting via 'c' / 'с' in sidebar
+	app.handleSidebarKey(Key{Type: KeyRune, Rune: 'c'})
+	if app.hasActiveFilters() {
+		t.Fatalf("expected filters to be reset after pressing 'c' in sidebar")
+	}
+	if !app.isTypeFilterActive("Работа") {
+		t.Fatalf("expected 'Работа' to be restored after reset")
+	}
+
+	// Re-activate filter
+	app.toggleTypeFilter("Работа")
+	if !app.hasActiveFilters() {
+		t.Fatalf("expected filters to be active again")
+	}
+
+	// 4. Test resetting via navigating to "✕ Сбросить всё" and pressing Enter
+	types := app.getAvailableTypes()
+	statuses := app.getFilterStatuses()
+	numPresets := 5
+	numCash := 5
+	numSeries := 3
+	resetIdx := numPresets + len(types) + len(statuses) + numCash + numSeries
+	app.sidebarIdx = resetIdx
+	app.handleSidebarKey(Key{Type: KeyEnter})
+
+	if app.hasActiveFilters() {
+		t.Fatalf("expected filters to be reset after Enter on resetIdx")
+	}
+	if !app.isTypeFilterActive("Работа") {
+		t.Fatalf("expected 'Работа' to be restored after reset via Enter")
+	}
+
+	// Re-activate filter
+	app.toggleTypeFilter("Работа")
+	// 5. Test resetting via Esc
+	app.handleKey(Key{Type: KeyEsc})
+	if app.hasActiveFilters() {
+		t.Fatalf("expected filters to be reset after Esc")
+	}
+}
+
+func TestModalSessionFormColorField(t *testing.T) {
+	app := newTestApp(t)
+	m := NewModalSessionForm(nil, "14.11.2026")
+	m.name = "Тест цвета"
+	m.fieldIdx = m.colorFieldIdx()
+
+	// Open color dropdown via Right key
+	m.HandleKey(Key{Type: KeyRight}, app)
+	if !m.pickerOpen || m.pickerField != m.colorFieldIdx() {
+		t.Fatalf("expected color picker dropdown to open, got open=%v field=%d", m.pickerOpen, m.pickerField)
+	}
+
+	// Select first preset color (index 1: Синий #3b82f6)
+	m.pickerIdx = 1
+	m.HandleKey(Key{Type: KeyEnter}, app)
+	if m.color != PresetColors[0].Hex {
+		t.Fatalf("expected color %q, got %q", PresetColors[0].Hex, m.color)
+	}
+
+	if !m.save(app) {
+		t.Fatalf("expected save to succeed")
+	}
+	all := app.svc.All()
+	if len(all) == 0 || all[len(all)-1].Color != PresetColors[0].Hex {
+		t.Fatalf("expected saved session to have Color=%q, got %+v", PresetColors[0].Hex, all)
+	}
+
+	// Edit existing single session: colorFieldIdx should be 8
+	sess := all[len(all)-1]
+	editM := NewModalSessionForm(&sess, "")
+	if editM.colorFieldIdx() != 8 {
+		t.Fatalf("expected edit single session colorFieldIdx == 8, got %d", editM.colorFieldIdx())
+	}
+	if editM.color != PresetColors[0].Hex {
+		t.Fatalf("expected edit form color initialized to %q, got %q", PresetColors[0].Hex, editM.color)
+	}
+
+	// Clear color via dropdown index 0 ("без подсветки")
+	editM.fieldIdx = editM.colorFieldIdx()
+	editM.HandleKey(Key{Type: KeySpace}, app)
+	if !editM.pickerOpen {
+		t.Fatalf("expected Space on color field to open picker")
+	}
+	editM.pickerIdx = 0
+	editM.HandleKey(Key{Type: KeyEnter}, app)
+	if editM.color != "" {
+		t.Fatalf("expected cleared color '', got %q", editM.color)
+	}
+	if !editM.save(app) {
+		t.Fatalf("expected edit save to succeed")
+	}
+	updated, ok := app.svc.ByID(sess.ID)
+	if !ok || updated.Color != "" {
+		t.Fatalf("expected updated session Color == '', got %q", updated.Color)
 	}
 }

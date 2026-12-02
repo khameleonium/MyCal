@@ -30,7 +30,10 @@ type EntryInput struct {
 	Cash        float64
 	Status      string
 	Notes       string
+	NoStats     bool
+	Color       string
 	RepeatMode  string // "", "d", "w", "m"
+	RepeatDays  []int  // 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 7=Sun (or 0=Sun)
 	RepeatUntil time.Time
 }
 
@@ -119,7 +122,7 @@ func (s *Service) CreateEntries(ctx context.Context, cfg *models.Config, in Entr
 
 	dates := []time.Time{in.Date}
 	if in.RepeatMode != "" && !in.RepeatUntil.IsZero() {
-		occurrences, truncated := RepeatDates(in.Date, in.RepeatUntil, in.RepeatMode)
+		occurrences, truncated := RepeatDatesWithDays(in.Date, in.RepeatUntil, in.RepeatMode, in.RepeatDays)
 		res.Truncated = truncated
 		dates = append(dates, occurrences...)
 	}
@@ -134,6 +137,8 @@ func (s *Service) CreateEntries(ctx context.Context, cfg *models.Config, in Entr
 			Cash:     cash,
 			Status:   status,
 			Notes:    notes,
+			NoStats:  in.NoStats,
+			Color:    strings.TrimSpace(in.Color),
 		}
 
 		first := base
@@ -282,22 +287,79 @@ type TypeStat struct {
 
 // StatsSummary holds aggregated metrics for a slice of sessions.
 type StatsSummary struct {
-	Count        int            `json:"count"`
-	TotalEntries int            `json:"total_entries"`
-	TotalMinutes int            `json:"total_minutes"`
-	TotalHours   float64        `json:"total_hours"`
-	AvgMinutes   float64        `json:"avg_minutes"`
-	TotalCash    float64        `json:"total_cash"`
-	ByType       []TypeStat     `json:"by_type"`
-	StatusCounts map[string]int `json:"status_counts"`
-	TypeCounts   map[string]int `json:"type_counts"`
-	TypeMinutes  map[string]int `json:"type_minutes"`
+	Count         int            `json:"count"`
+	TotalEntries  int            `json:"total_entries"`
+	ExcludedCount int            `json:"excluded_count"`
+	TotalMinutes  int            `json:"total_minutes"`
+	TotalHours    float64        `json:"total_hours"`
+	AvgMinutes    float64        `json:"avg_minutes"`
+	TotalCash     float64        `json:"total_cash"`
+	ByType        []TypeStat     `json:"by_type"`
+	StatusCounts  map[string]int `json:"status_counts"`
+	TypeCounts    map[string]int `json:"type_counts"`
+	TypeMinutes   map[string]int `json:"type_minutes"`
 }
 
 // ComputeStats calculates unified statistics for any list of sessions.
 func ComputeStats(sessions []models.Session) StatsSummary {
+	return ComputeStatsWithFilter(sessions, nil, nil)
+}
+
+// IsSessionExcludedFromStats checks if a session should be excluded from statistics.
+func IsSessionExcludedFromStats(s models.Session, statsTypes, statsStatuses []string) bool {
+	if s.NoStats {
+		return true
+	}
+	if len(statsTypes) > 0 {
+		if len(statsTypes) == 1 && statsTypes[0] == "__none__" {
+			return true
+		}
+		matched := false
+		st := strings.TrimSpace(s.Type)
+		for _, req := range statsTypes {
+			req = strings.TrimSpace(req)
+			if req == "" || req == EmptyTypeLabel || strings.EqualFold(req, "(пусто)") {
+				if st == "" {
+					matched = true
+					break
+				}
+			} else if strings.EqualFold(st, req) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	if len(statsStatuses) > 0 {
+		if len(statsStatuses) == 1 && statsStatuses[0] == "__none__" {
+			return true
+		}
+		matched := false
+		sst := strings.TrimSpace(s.Status)
+		for _, req := range statsStatuses {
+			req = strings.TrimSpace(req)
+			if req == "" || req == EmptyStatusLabel || req == EmptyStatusAltLabel || strings.EqualFold(req, "(пусто)") {
+				if sst == "" {
+					matched = true
+					break
+				}
+			} else if strings.EqualFold(sst, req) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+// ComputeStatsWithFilter calculates unified statistics respecting stats filters and NoStats flag.
+func ComputeStatsWithFilter(sessions []models.Session, statsTypes, statsStatuses []string) StatsSummary {
 	st := StatsSummary{
-		Count:        len(sessions),
 		TotalEntries: len(sessions),
 		StatusCounts: map[string]int{},
 		TypeCounts:   map[string]int{},
@@ -312,6 +374,12 @@ func ComputeStats(sessions []models.Session) StatsSummary {
 	byTypeCnt := map[string]int{}
 
 	for _, sess := range sessions {
+		if IsSessionExcludedFromStats(sess, statsTypes, statsStatuses) {
+			st.ExcludedCount++
+			continue
+		}
+
+		st.Count++
 		st.TotalMinutes += sess.Duration
 		st.TotalCash += sess.Cash
 		byTypeMin[sess.Type] += sess.Duration
@@ -327,7 +395,9 @@ func ComputeStats(sessions []models.Session) StatsSummary {
 	}
 
 	st.TotalHours = float64(st.TotalMinutes) / 60.0
-	st.AvgMinutes = float64(st.TotalMinutes) / float64(len(sessions))
+	if st.Count > 0 {
+		st.AvgMinutes = float64(st.TotalMinutes) / float64(st.Count)
+	}
 
 	keys := make([]string, 0, len(byTypeCnt))
 	for k := range byTypeCnt {

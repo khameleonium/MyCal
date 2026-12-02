@@ -442,3 +442,62 @@ func TestSettingsLanguageCycleAndTemplateExport(t *testing.T) {
 		t.Errorf("expected template file to exist at %s: %v", tmpFile, err)
 	}
 }
+
+func TestCLIColorCommand(t *testing.T) {
+	script := lines("1", "14.11.2026", "10:00", "Тест цвета CLI", "1", "30", "", "", "0", "", "q")
+	a, dir := newTestApp(t, script)
+	a.mainMenu()
+
+	all := a.svc.All()
+	if len(all) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(all))
+	}
+	id := all[0].ID
+
+	// 1. Set color by name via RunCLI
+	a2, _ := newTestAppInDir(t, dir, "")
+	if !a2.RunCLI("color", []string{id, "red"}) {
+		t.Fatalf("RunCLI color failed")
+	}
+	s, ok := a2.svc.ByID(id)
+	if !ok || s.Color != "#ef4444" {
+		t.Fatalf("expected color #ef4444, got %q", s.Color)
+	}
+
+	// 2. Set color by hex without #
+	if !a2.RunCLI("color", []string{id, "22c55e"}) {
+		t.Fatalf("RunCLI color hex failed")
+	}
+	s, _ = a2.svc.ByID(id)
+	if s.Color != "#22c55e" {
+		t.Fatalf("expected color #22c55e, got %q", s.Color)
+	}
+
+	// 3. Clear color
+	if !a2.RunCLI("color", []string{id, "clear"}) {
+		t.Fatalf("RunCLI color clear failed")
+	}
+	s, _ = a2.svc.ByID(id)
+	if s.Color != "" {
+		t.Fatalf("expected cleared color '', got %q", s.Color)
+	}
+}
+
+func TestCLIListDeleteShortcut(t *testing.T) {
+	scriptAdd := lines("1", "14.11.2026", "10:00", "Удаляемая запись", "1", "30", "", "", "0", "", "q")
+	a, dir := newTestApp(t, scriptAdd)
+	a.mainMenu()
+
+	if a.svc.Count() != 1 {
+		t.Fatalf("expected 1 session, got %d", a.svc.Count())
+	}
+
+	// Open view -> All (4), then type "d1", confirm "да", Enter to exit list, "q" to quit
+	scriptDel := lines("2", "4", "d1", "да", "", "q")
+	a2, _ := newTestAppInDir(t, dir, scriptDel)
+	a2.mainMenu()
+
+	if a2.svc.Count() != 0 {
+		t.Fatalf("expected 0 sessions after d1 delete in list, got %d", a2.svc.Count())
+	}
+}

@@ -18,17 +18,19 @@ const (
 // Active Theme Colors (24-bit TrueColor)
 var (
 	// Background colors
-	BgPrimary   = "\033[48;2;15;20;28m" // #0f141c Main app backdrop
-	BgSurface   = "\033[48;2;22;29;39m" // #161d27 Card / Panel background
-	BgPanelAlt  = "\033[48;2;19;25;35m" // #131923 Header / Alt panel
-	BgCard      = "\033[48;2;27;35;48m" // #1b2330 Inner section card
-	BgHighlight = "\033[48;2;40;51;70m" // #283346 Row highlight / hover
-	BgSelected  = "\033[48;2;42;59;92m" // #2a3b5c Focused selection
-	BgModal     = "\033[48;2;24;32;44m" // #18202c Modal window body
-	BgModalHdr  = "\033[48;2;30;40;56m" // #1e2838 Modal header
-	BgInput     = "\033[48;2;15;20;28m" // #0f141c Input field background
+	BgPrimary   = "\033[48;2;15;20;28m"   // #0f141c Main app backdrop
+	BgSurface   = "\033[48;2;22;29;39m"   // #161d27 Card / Panel background
+	BgPanelAlt  = "\033[48;2;19;25;35m"   // #131923 Header / Alt panel
+	BgCard      = "\033[48;2;27;35;48m"   // #1b2330 Inner section card
+	BgHighlight = "\033[48;2;40;51;70m"   // #283346 Row highlight / hover
+	BgSelected  = "\033[48;2;42;59;92m"   // #2a3b5c Focused selection
+	BgModal     = "\033[48;2;24;32;44m"   // #18202c Modal window body
+	BgModalHdr  = "\033[48;2;30;40;56m"   // #1e2838 Modal header
+	BgInput     = "\033[48;2;15;20;28m"   // #0f141c Input field background
+	BgCyan      = "\033[48;2;56;189;248m" // #38bdf8 Accent cyan background
 
 	// Foreground colors
+	FgBlack   = "\033[38;2;15;20;28m"    // #0f141c Dark text on bright cursor
 	FgMain    = "\033[38;2;226;232;240m" // #e2e8f0 Primary text
 	FgMuted   = "\033[38;2;130;149;176m" // #8295b0 Muted text / labels
 	FgDim     = "\033[38;2;84;102;130m"  // #546682 Dim / borders
@@ -532,7 +534,15 @@ const (
 
 // StatusBadge returns the formatted status badge string with appropriate colors.
 func StatusBadge(status string) (text string, fg string, bg string) {
+	return StatusBadgeWithColor(status, "")
+}
+
+// StatusBadgeWithColor returns the formatted status badge string with custom color support.
+func StatusBadgeWithColor(status string, customColor string) (text string, fg string, bg string) {
 	s := strings.TrimSpace(status)
+	if customColor != "" {
+		return "● " + s, HexToANSI(customColor), HexToANSIBg(customColor)
+	}
 	switch {
 	case strings.EqualFold(s, "Активно") || strings.EqualFold(s, "Active"):
 		return "● Активно", FgBlue, StatusBgActive
@@ -551,6 +561,74 @@ func StatusBadge(status string) (text string, fg string, bg string) {
 	default:
 		return "• " + s, FgMain, BgCard
 	}
+}
+
+// HexToANSI converts a hex color (e.g. #ef4444 or ef4444) to a 24-bit ANSI foreground color.
+func HexToANSI(hex string) string {
+	hex = strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	if len(hex) != 6 {
+		return FgCyan
+	}
+	var r, g, b int
+	for i, v := range []string{hex[0:2], hex[2:4], hex[4:6]} {
+		var n int
+		for j := 0; j < 2; j++ {
+			c := v[j]
+			n *= 16
+			if c >= '0' && c <= '9' {
+				n += int(c - '0')
+			} else if c >= 'a' && c <= 'f' {
+				n += int(c - 'a' + 10)
+			} else if c >= 'A' && c <= 'F' {
+				n += int(c - 'A' + 10)
+			}
+		}
+		if i == 0 {
+			r = n
+		} else if i == 1 {
+			g = n
+		} else {
+			b = n
+		}
+	}
+	return "\033[38;2;" + itoa(r) + ";" + itoa(g) + ";" + itoa(b) + "m"
+}
+
+// HexToANSIBg converts a hex color to a 24-bit ANSI background color with dark tint.
+func HexToANSIBg(hex string) string {
+	hex = strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	if len(hex) != 6 {
+		return BgCard
+	}
+	var r, g, b int
+	for i, v := range []string{hex[0:2], hex[2:4], hex[4:6]} {
+		var n int
+		for j := 0; j < 2; j++ {
+			c := v[j]
+			n *= 16
+			if c >= '0' && c <= '9' {
+				n += int(c - '0')
+			} else if c >= 'a' && c <= 'f' {
+				n += int(c - 'a' + 10)
+			} else if c >= 'A' && c <= 'F' {
+				n += int(c - 'A' + 10)
+			}
+		}
+		if i == 0 {
+			r = n / 4
+		} else if i == 1 {
+			g = n / 4
+		} else {
+			b = n / 4
+		}
+	}
+	return "\033[48;2;" + itoa(r) + ";" + itoa(g) + ";" + itoa(b) + "m"
 }
 
 // RuneVisualWidth returns the number of terminal columns required to display rune r.

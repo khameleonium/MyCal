@@ -268,6 +268,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/types/", s.handleTypes)
 	mux.HandleFunc("/api/statuses", s.handleStatuses)
 	mux.HandleFunc("/api/statuses/", s.handleStatuses)
+	mux.HandleFunc("/api/filter-profiles", s.handleFilterProfiles)
+	mux.HandleFunc("/api/filter-profiles/", s.handleFilterProfiles)
+	mux.HandleFunc("/api/last-filter", s.handleLastFilter)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/calendars", s.handleCalendars)
@@ -365,32 +368,112 @@ func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = s.svc.All()
 	}
 
-	// Filter by type if requested
+	// Build comprehensive FilterCriteria from query parameters
+	var fc calendar.FilterCriteria
+
 	if typeFilter != "" {
-		types := strings.Split(typeFilter, ",")
-		var filtered []models.Session
-		for _, sess := range sessions {
-			for _, t := range types {
+		for _, t := range strings.Split(typeFilter, ",") {
+			t = strings.TrimSpace(t)
+			if t != "" {
+				fc.Types = append(fc.Types, t)
+			}
+		}
+	}
+	if q.Has("stats_type") {
+		statsTypeFilter := q.Get("stats_type")
+		if statsTypeFilter == "__all__" || statsTypeFilter == "all" {
+			fc.StatsTypes = nil
+		} else if statsTypeFilter != "" && statsTypeFilter != "__none__" {
+			for _, t := range strings.Split(statsTypeFilter, ",") {
 				t = strings.TrimSpace(t)
-				if strings.EqualFold(sess.Type, t) || strings.Contains(strings.ToLower(sess.Type), strings.ToLower(t)) {
-					filtered = append(filtered, sess)
-					break
+				if t != "" {
+					fc.StatsTypes = append(fc.StatsTypes, t)
 				}
 			}
+		} else {
+			fc.StatsTypes = []string{"__none__"}
 		}
-		sessions = filtered
+	} else if len(fc.Types) > 0 {
+		fc.StatsTypes = append([]string(nil), fc.Types...)
 	}
 
-	// Filter by search text query if requested
-	if searchQuery != "" {
-		var matched []models.Session
-		for _, sess := range sessions {
-			if calendar.Matches(sess, searchQuery) {
-				matched = append(matched, sess)
+	if statusFilter := q.Get("status"); statusFilter != "" {
+		for _, st := range strings.Split(statusFilter, ",") {
+			st = strings.TrimSpace(st)
+			if st != "" {
+				fc.Statuses = append(fc.Statuses, st)
 			}
 		}
-		sessions = matched
 	}
+	if q.Has("stats_status") {
+		statsStatusFilter := q.Get("stats_status")
+		if statsStatusFilter == "__all__" || statsStatusFilter == "all" {
+			fc.StatsStatuses = nil
+		} else if statsStatusFilter != "" && statsStatusFilter != "__none__" {
+			for _, st := range strings.Split(statsStatusFilter, ",") {
+				st = strings.TrimSpace(st)
+				if st != "" {
+					fc.StatsStatuses = append(fc.StatsStatuses, st)
+				}
+			}
+		} else {
+			fc.StatsStatuses = []string{"__none__"}
+		}
+	} else if len(fc.Statuses) > 0 {
+		fc.StatsStatuses = append([]string(nil), fc.Statuses...)
+	}
+	if onlyUncounted := q.Get("only_uncounted"); onlyUncounted == "true" || onlyUncounted == "1" || onlyUncounted == "yes" {
+		fc.OnlyUncounted = true
+	}
+	if timeFrom := q.Get("time_from"); timeFrom != "" {
+		fc.TimeFrom = timeFrom
+	}
+	if timeTo := q.Get("time_to"); timeTo != "" {
+		fc.TimeTo = timeTo
+	}
+	if minDur := q.Get("min_dur"); minDur != "" {
+		if n, err := strconv.Atoi(minDur); err == nil {
+			fc.MinDuration = n
+		}
+	}
+	if maxDur := q.Get("max_dur"); maxDur != "" {
+		if n, err := strconv.Atoi(maxDur); err == nil {
+			fc.MaxDuration = n
+		}
+	}
+	if hasCash := q.Get("has_cash"); hasCash != "" {
+		if hasCash == "true" || hasCash == "1" || hasCash == "yes" {
+			b := true
+			fc.HasCash = &b
+		} else if hasCash == "false" || hasCash == "0" || hasCash == "no" {
+			b := false
+			fc.HasCash = &b
+		}
+	}
+	if cashMode := q.Get("cash_mode"); cashMode != "" {
+		fc.CashMode = cashMode
+	}
+	if minCash := q.Get("min_cash"); minCash != "" {
+		if num, err := strconv.ParseFloat(minCash, 64); err == nil {
+			fc.MinCash = &num
+		}
+	}
+	if maxCash := q.Get("max_cash"); maxCash != "" {
+		if num, err := strconv.ParseFloat(maxCash, 64); err == nil {
+			fc.MaxCash = &num
+		}
+	}
+	if series := q.Get("series"); series != "" {
+		fc.SeriesMode = series
+	}
+	if searchQuery != "" {
+		fc.Query = searchQuery
+	}
+
+	periodSessions := sessions
+
+	// Apply unified filter criteria across all fields for visible sessions
+	sessions = calendar.FilterSessions(periodSessions, fc)
 
 	// Sort if requested via query params (?sort=date&order=desc)
 	sortField := r.URL.Query().Get("sort")
@@ -400,16 +483,19 @@ func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
 		calendar.SortSessions(sessions, sortField, asc)
 	}
 
-	st := calendar.ComputeStats(sessions)
+	// Calculate statistics respecting stats filters and NoStats flag
+	st := calendar.ComputeStatsWithFilter(periodSessions, fc.StatsTypes, fc.StatsStatuses)
 	canUndo, undoDesc := s.svc.CanUndo()
 	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"sessions":      sessions,
-		"count":         st.TotalEntries,
-		"total_minutes": st.TotalMinutes,
-		"total_hours":   st.TotalHours,
-		"total_cash":    st.TotalCash,
-		"can_undo":      canUndo,
-		"undo_desc":     undoDesc,
+		"sessions":       sessions,
+		"count":          st.Count,
+		"total_entries":  st.TotalEntries,
+		"excluded_count": st.ExcludedCount,
+		"total_minutes":  st.TotalMinutes,
+		"total_hours":    st.TotalHours,
+		"total_cash":     st.TotalCash,
+		"can_undo":       canUndo,
+		"undo_desc":      undoDesc,
 	})
 }
 
@@ -422,8 +508,11 @@ type createSessionRequest struct {
 	Notes       string      `json:"notes"`
 	Status      string      `json:"status"`
 	Cash        interface{} `json:"cash"`
+	NoStats     bool        `json:"no_stats"`
+	Color       string      `json:"color"`
 	Repeat      string      `json:"repeat"`       // none, d, w, m
 	RepeatUntil string      `json:"repeat_until"` // YYYY-MM-DD or DD.MM.YYYY
+	RepeatDays  []int       `json:"repeat_days"`  // 1=Mon..7=Sun
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -488,7 +577,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		Cash:        parseCash(req.Cash),
 		Status:      strings.TrimSpace(req.Status),
 		Notes:       strings.TrimSpace(req.Notes),
+		NoStats:     req.NoStats,
+		Color:       strings.TrimSpace(req.Color),
 		RepeatMode:  repeatMode,
+		RepeatDays:  req.RepeatDays,
 		RepeatUntil: repeatUntil,
 	})
 	if err != nil {
@@ -579,6 +671,8 @@ type updateSessionRequest struct {
 	Notes        *string     `json:"notes"`
 	Status       *string     `json:"status"`
 	Cash         interface{} `json:"cash"`
+	NoStats      *bool       `json:"no_stats"`
+	Color        *string     `json:"color"`
 	UpdateSeries bool        `json:"update_series"`
 	SeriesScope  string      `json:"series_scope"`
 }
@@ -613,6 +707,8 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request, id string
 		Notes:    req.Notes,
 		Status:   req.Status,
 		Cash:     cashPtr,
+		NoStats:  req.NoStats,
+		Color:    req.Color,
 	}
 
 	scope := strings.ToLower(strings.TrimSpace(req.SeriesScope))
@@ -753,6 +849,18 @@ func (s *Server) updateField(w http.ResponseWriter, r *http.Request, id string) 
 	case "cash":
 		c := parseCash(req.Value)
 		patch.Cash = &c
+	case "no_stats", "nostats", "exclude_from_stats", "учёт":
+		b := false
+		if bVal, ok := req.Value.(bool); ok {
+			b = bVal
+		} else {
+			sVal := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", req.Value)))
+			b = (sVal == "true" || sVal == "1" || sVal == "yes" || sVal == "да" || sVal == "нет_учета" || sVal == "исключить")
+		}
+		patch.NoStats = &b
+	case "color", "цвет":
+		c := strings.TrimSpace(fmt.Sprintf("%v", req.Value))
+		patch.Color = &c
 	case "duration":
 		var dur int
 		if d, ok := req.Value.(float64); ok {
@@ -1001,18 +1109,21 @@ func (s *Server) handleStatuses(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.mu.RLock()
 		var customStatuses, excludedStatuses []string
+		var colors map[string]string
 		if s.cfg != nil {
 			customStatuses = s.cfg.CustomStatuses
 			excludedStatuses = s.cfg.ExcludedStatuses
+			colors = s.cfg.StatusColors
 		}
 		statuses := s.svc.AvailableStatuses(customStatuses, excludedStatuses)
 		s.mu.RUnlock()
-		respondJSON(w, http.StatusOK, map[string]interface{}{"statuses": statuses})
+		respondJSON(w, http.StatusOK, map[string]interface{}{"statuses": statuses, "colors": colors})
 
 	case http.MethodPost:
 		var req struct {
 			Status   string   `json:"status"`
 			Name     string   `json:"name"`
+			Color    string   `json:"color"`
 			Statuses []string `json:"statuses"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1032,6 +1143,9 @@ func (s *Server) handleStatuses(w http.ResponseWriter, r *http.Request) {
 		if s.cfg != nil {
 			for _, st := range toAdd {
 				s.cfg.AddCustomStatus(st)
+				if req.Color != "" {
+					s.cfg.SetStatusColor(st, req.Color)
+				}
 			}
 			if s.cfgPath != "" {
 				_ = config.Save(r.Context(), s.cfgPath, s.cfg)
@@ -1102,6 +1216,168 @@ func (s *Server) handleStatuses(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleFilterProfiles(w http.ResponseWriter, r *http.Request) {
+	s.checkAutoReload(r.Context())
+
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.RLock()
+		var profiles map[string]models.FilterProfile
+		if s.cfg != nil && s.cfg.FilterProfiles != nil {
+			profiles = s.cfg.FilterProfiles
+		} else {
+			profiles = make(map[string]models.FilterProfile)
+		}
+		s.mu.RUnlock()
+		respondJSON(w, http.StatusOK, map[string]interface{}{"profiles": profiles})
+
+	case http.MethodPost:
+		var profile models.FilterProfile
+		if err := json.NewDecoder(r.Body).Decode(&profile); err != nil {
+			http.Error(w, "Некорректный JSON: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		profile.Name = strings.TrimSpace(profile.Name)
+		if profile.Name == "" {
+			http.Error(w, "Название профиля не может быть пустым", http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		if s.cfg != nil {
+			if s.cfg.FilterProfiles == nil {
+				s.cfg.FilterProfiles = make(map[string]models.FilterProfile)
+			}
+			s.cfg.FilterProfiles[profile.Name] = profile
+			if s.cfgPath != "" {
+				_ = config.Save(r.Context(), s.cfgPath, s.cfg)
+				if fi, err := os.Stat(s.cfgPath); err == nil {
+					s.lastCfgMod = fi.ModTime()
+				}
+			}
+		}
+		profiles := s.cfg.FilterProfiles
+		s.mu.Unlock()
+
+		respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "profile": profile, "profiles": profiles})
+
+	case http.MethodDelete:
+		target := strings.TrimPrefix(r.URL.Path, "/api/filter-profiles/")
+		target = strings.TrimPrefix(target, "/")
+		if unescaped, err := url.PathUnescape(target); err == nil && unescaped != "" {
+			target = unescaped
+		}
+		if target == "" {
+			target = r.URL.Query().Get("name")
+		}
+		if target == "" && r.Body != nil {
+			var bodyReq struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&bodyReq)
+			target = bodyReq.Name
+		}
+		target = strings.TrimSpace(target)
+		if target == "" {
+			http.Error(w, "Не указано название профиля для удаления", http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		if s.cfg != nil && s.cfg.FilterProfiles != nil {
+			delete(s.cfg.FilterProfiles, target)
+			if s.cfgPath != "" {
+				_ = config.Save(r.Context(), s.cfgPath, s.cfg)
+				if fi, err := os.Stat(s.cfgPath); err == nil {
+					s.lastCfgMod = fi.ModTime()
+				}
+			}
+		}
+		var profiles map[string]models.FilterProfile
+		if s.cfg != nil {
+			profiles = s.cfg.FilterProfiles
+		}
+		s.mu.Unlock()
+
+		respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "deleted": target, "profiles": profiles})
+
+	default:
+		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleLastFilter(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.RLock()
+		var lf *models.FilterProfile
+		if s.cfg != nil {
+			lf = s.cfg.LastFilter
+		}
+		s.mu.RUnlock()
+		respondJSON(w, http.StatusOK, map[string]interface{}{"last_filter": lf})
+
+	case http.MethodPost, http.MethodPut:
+		var req struct {
+			Clear      bool                  `json:"clear,omitempty"`
+			LastFilter *models.FilterProfile `json:"last_filter,omitempty"`
+			models.FilterProfile
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			respondError(w, http.StatusBadRequest, "Некорректный JSON: "+err.Error())
+			return
+		}
+
+		s.mu.Lock()
+		if s.cfg != nil {
+			if req.Clear {
+				s.cfg.LastFilter = nil
+			} else if req.LastFilter != nil {
+				s.cfg.LastFilter = req.LastFilter
+			} else {
+				fp := req.FilterProfile
+				if fp.Types != nil || fp.StatsTypes != nil || fp.Statuses != nil || fp.StatsStatuses != nil ||
+					(fp.CashMode != "" && fp.CashMode != "all") || (fp.Series != "" && fp.Series != "all") ||
+					fp.OnlyUncounted || fp.SearchQuery != "" || fp.Period != "" || fp.Name != "" ||
+					fp.MinCash != "" || fp.MaxCash != "" || fp.MinDur > 0 || fp.MaxDur > 0 || fp.TimeFrom != "" || fp.TimeTo != "" {
+					s.cfg.LastFilter = &fp
+				} else {
+					s.cfg.LastFilter = nil
+				}
+			}
+			if s.cfgPath != "" {
+				_ = config.Save(r.Context(), s.cfgPath, s.cfg)
+				if fi, err := os.Stat(s.cfgPath); err == nil {
+					s.lastCfgMod = fi.ModTime()
+				}
+			}
+		}
+		var lf *models.FilterProfile
+		if s.cfg != nil {
+			lf = s.cfg.LastFilter
+		}
+		s.mu.Unlock()
+		respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "last_filter": lf})
+
+	case http.MethodDelete:
+		s.mu.Lock()
+		if s.cfg != nil {
+			s.cfg.LastFilter = nil
+			if s.cfgPath != "" {
+				_ = config.Save(r.Context(), s.cfgPath, s.cfg)
+				if fi, err := os.Stat(s.cfgPath); err == nil {
+					s.lastCfgMod = fi.ModTime()
+				}
+			}
+		}
+		s.mu.Unlock()
+		respondJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "last_filter": nil})
+
+	default:
+		respondError(w, http.StatusMethodNotAllowed, "Метод не поддерживается")
 	}
 }
 
@@ -1640,6 +1916,18 @@ func (s *Server) handleSessionsBatch(w http.ResponseWriter, r *http.Request) {
 		case "cash":
 			c := parseCash(req.Value)
 			patch.Cash = &c
+		case "no_stats", "nostats", "exclude_from_stats", "учёт":
+			b := false
+			if bVal, ok := req.Value.(bool); ok {
+				b = bVal
+			} else {
+				sVal := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", req.Value)))
+				b = (sVal == "true" || sVal == "1" || sVal == "yes" || sVal == "да" || sVal == "нет_учета" || sVal == "исключить")
+			}
+			patch.NoStats = &b
+		case "color", "цвет":
+			c := strings.TrimSpace(fmt.Sprintf("%v", req.Value))
+			patch.Color = &c
 		default:
 			respondError(w, http.StatusBadRequest, "Неизвестное поле для изменения: "+req.Field)
 			return

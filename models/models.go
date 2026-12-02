@@ -118,10 +118,33 @@ type Config struct {
 	ActiveCalendar   string              `json:"active_calendar"`
 	CalendarSplits   map[string]string   `json:"calendar_splits"`
 	SettingModes     map[string][]string `json:"setting_modes"`
-	Theme            string              `json:"theme,omitempty"`
-	VisibleFields    string              `json:"visible_fields,omitempty"`
-	Language         string              `json:"language,omitempty"`
-	LocalePath       string              `json:"locale_path,omitempty"`
+	StatusColors     map[string]string        `json:"status_colors,omitempty"`
+	FilterProfiles   map[string]FilterProfile `json:"filter_profiles,omitempty"`
+	LastFilter       *FilterProfile           `json:"last_filter,omitempty"`
+	Theme            string                   `json:"theme,omitempty"`
+	VisibleFields    string                   `json:"visible_fields,omitempty"`
+	Language         string                   `json:"language,omitempty"`
+	LocalePath       string                   `json:"locale_path,omitempty"`
+}
+
+// FilterProfile represents a named saved combination of filter criteria.
+type FilterProfile struct {
+	Name          string   `json:"name"`
+	Types         []string `json:"types,omitempty"`
+	StatsTypes    []string `json:"stats_types,omitempty"`
+	Statuses      []string `json:"statuses,omitempty"`
+	StatsStatuses []string `json:"stats_statuses,omitempty"`
+	CashMode      string   `json:"cash_mode,omitempty"`
+	MinCash       string   `json:"min_cash,omitempty"`
+	MaxCash       string   `json:"max_cash,omitempty"`
+	Series        string   `json:"series,omitempty"`
+	MinDur        int      `json:"min_dur,omitempty"`
+	MaxDur        int      `json:"max_dur,omitempty"`
+	TimeFrom      string   `json:"time_from,omitempty"`
+	TimeTo        string   `json:"time_to,omitempty"`
+	OnlyUncounted bool     `json:"only_uncounted,omitempty"`
+	SearchQuery   string   `json:"search_query,omitempty"`
+	Period        string   `json:"period,omitempty"`
 }
 
 // SanitizeBaseName cleans a filename base, removing path separators, ".json",
@@ -383,6 +406,52 @@ func (c *Config) RemoveStatus(s string) {
 	c.ExcludedStatuses = append(c.ExcludedStatuses, s)
 }
 
+// SetStatusColor associates a custom color with a status.
+func (c *Config) SetStatusColor(status, color string) {
+	if c.StatusColors == nil {
+		c.StatusColors = make(map[string]string)
+	}
+	c.StatusColors[strings.TrimSpace(status)] = strings.TrimSpace(color)
+}
+
+// GetStatusColor returns the configured color for status or its default color.
+func (c *Config) GetStatusColor(status string) string {
+	s := strings.TrimSpace(status)
+	if c != nil && c.StatusColors != nil {
+		if col, ok := c.StatusColors[s]; ok && col != "" {
+			return col
+		}
+		// case-insensitive check
+		for k, v := range c.StatusColors {
+			if strings.EqualFold(k, s) && v != "" {
+				return v
+			}
+		}
+	}
+	return DefaultStatusColor(s)
+}
+
+// DefaultStatusColor returns standard theme hex color for known statuses.
+func DefaultStatusColor(status string) string {
+	s := strings.ToLower(strings.TrimSpace(status))
+	switch {
+	case strings.Contains(s, "актив") || strings.Contains(s, "active"):
+		return "#3b82f6" // blue
+	case strings.Contains(s, "заверш") || strings.Contains(s, "done") || strings.Contains(s, "complet"):
+		return "#22c55e" // green
+	case strings.Contains(s, "процесс") || strings.Contains(s, "prog"):
+		return "#eab308" // yellow
+	case strings.Contains(s, "план") || strings.Contains(s, "plan"):
+		return "#06b6d4" // cyan
+	case strings.Contains(s, "пропущ") || strings.Contains(s, "skip") || strings.Contains(s, "miss"):
+		return "#f97316" // orange
+	case strings.Contains(s, "отмен") || strings.Contains(s, "cancel"):
+		return "#ef4444" // red
+	default:
+		return "#64748b" // gray / neutral
+	}
+}
+
 // UnmarshalJSON overlays the JSON document onto a copy of DefaultConfig, so any
 // key the user omitted keeps its default and the field list lives in one place.
 func (c *Config) UnmarshalJSON(data []byte) error {
@@ -468,8 +537,9 @@ type CalendarSettings struct {
 	DefaultDuration  *int     `json:"default_duration,omitempty"`
 	DurationUnit     *string  `json:"duration_unit,omitempty"`
 	DefaultType      *string  `json:"default_type,omitempty"`
-	CustomStatuses   []string `json:"custom_statuses,omitempty"`
-	CustomTypes      []string `json:"custom_types,omitempty"`
+	CustomStatuses   []string          `json:"custom_statuses,omitempty"`
+	StatusColors     map[string]string `json:"status_colors,omitempty"`
+	CustomTypes      []string          `json:"custom_types,omitempty"`
 	Theme            *string  `json:"theme,omitempty"`
 	SortField        *string  `json:"sort_field,omitempty"`
 	SortAsc          *bool    `json:"sort_asc,omitempty"`
@@ -487,6 +557,12 @@ func (s *CalendarSettings) Clone() *CalendarSettings {
 	cp := *s
 	if s.CustomStatuses != nil {
 		cp.CustomStatuses = append([]string(nil), s.CustomStatuses...)
+	}
+	if s.StatusColors != nil {
+		cp.StatusColors = make(map[string]string, len(s.StatusColors))
+		for k, v := range s.StatusColors {
+			cp.StatusColors[k] = v
+		}
 	}
 	if s.CustomTypes != nil {
 		cp.CustomTypes = append([]string(nil), s.CustomTypes...)
@@ -547,6 +623,14 @@ func (c *Calendar) EffectiveConfig(global *Config) *Config {
 	if len(s.CustomStatuses) > 0 {
 		res.CustomStatuses = append([]string(nil), s.CustomStatuses...)
 	}
+	if len(s.StatusColors) > 0 {
+		if res.StatusColors == nil {
+			res.StatusColors = make(map[string]string)
+		}
+		for k, v := range s.StatusColors {
+			res.StatusColors[k] = v
+		}
+	}
 	if len(s.CustomTypes) > 0 {
 		res.CustomTypes = append([]string(nil), s.CustomTypes...)
 	}
@@ -586,6 +670,13 @@ type Session struct {
 	Status   string  `json:"status"`
 	SeriesID string  `json:"series_id,omitempty"`
 	Cash     float64 `json:"cash"`
+	NoStats  bool    `json:"no_stats,omitempty"` // true if excluded from statistics calculation
+	Color    string  `json:"color,omitempty"`    // backlight / highlight color (e.g. hex #ef4444 or name)
+}
+
+// CountInStats reports whether the session should be included in statistics calculation.
+func (s Session) CountInStats() bool {
+	return !s.NoStats
 }
 
 // Date returns the YYYY-MM-DD encoded in the ID, or "" if the ID is too short.

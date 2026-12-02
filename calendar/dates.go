@@ -34,6 +34,44 @@ const MaxOccurrences = 5000
 // previous occurrence, so a series never drifts. truncated reports whether the
 // cap cut the series short.
 func RepeatDates(start, until time.Time, mode string) (dates []time.Time, truncated bool) {
+	return RepeatDatesWithDays(start, until, mode, nil)
+}
+
+// WeekdayMatches reports whether w matches any of the day numbers in days.
+// Accepts 0..6 (Sunday=0..Saturday=6) or 1..7 (Monday=1..Sunday=7).
+func WeekdayMatches(w time.Weekday, days []int) bool {
+	for _, d := range days {
+		if d == 7 && w == time.Sunday {
+			return true
+		}
+		if int(w) == d {
+			return true
+		}
+	}
+	return false
+}
+
+// RepeatDatesWithDays generates occurrences strictly after start up to until.
+// If days is non-empty, occurrences are generated on the specified weekdays.
+// Otherwise, standard mode progression ("d"=daily, "w"=weekly, "m"=monthly) is used.
+func RepeatDatesWithDays(start, until time.Time, mode string, days []int) (dates []time.Time, truncated bool) {
+	if len(days) > 0 {
+		for i := 1; ; i++ {
+			cur := start.AddDate(0, 0, i)
+			if cur.After(until) {
+				break
+			}
+			if WeekdayMatches(cur.Weekday(), days) {
+				dates = append(dates, cur)
+				if len(dates) >= MaxOccurrences {
+					truncated = true
+					break
+				}
+			}
+		}
+		return dates, truncated
+	}
+
 	for i := 1; ; i++ {
 		var cur time.Time
 		switch mode {

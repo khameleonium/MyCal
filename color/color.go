@@ -1,6 +1,11 @@
 package color
 
-import "os"
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
 
 const (
 	reset   = "\033[0m"
@@ -55,3 +60,21 @@ func Orange(s string) string { return wrap(orange, s) }
 
 // Cyan wraps s in cyan ANSI codes.
 func Cyan(s string) string { return wrap(cyan, s) }
+
+// Hex wraps s in 24-bit ANSI foreground color parsed from a #RRGGBB hex string.
+func Hex(hex, s string) string {
+	if !enabled {
+		return s
+	}
+	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(h) != 6 {
+		return s
+	}
+	r, err1 := strconv.ParseUint(h[0:2], 16, 8)
+	g, err2 := strconv.ParseUint(h[2:4], 16, 8)
+	b, err3 := strconv.ParseUint(h[4:6], 16, 8)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return s
+	}
+	return fmt.Sprintf("\033[38;2;%d;%d;%dm%s%s", r, g, b, s, reset)
+}

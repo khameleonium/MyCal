@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -160,13 +161,15 @@ func (a *App) addOne(presetDate *time.Time) bool {
 	}
 
 	var mode string
+	var repeatDays []int
 	var until time.Time
 	if !skipRest {
-		m, u, ok := a.askRepeat(date)
+		m, days, u, ok := a.askRepeat(date)
 		if !ok {
 			return false
 		}
 		mode = m
+		repeatDays = days
 		until = u
 	}
 
@@ -180,6 +183,7 @@ func (a *App) addOne(presetDate *time.Time) bool {
 		Status:      status,
 		Notes:       notes,
 		RepeatMode:  mode,
+		RepeatDays:  repeatDays,
 		RepeatUntil: until,
 	})
 	if res.Truncated {
@@ -281,7 +285,7 @@ func (a *App) askCashAdd() (float64, bool, bool) {
 	promptMsg := "Кэш [0.0]:"
 	helpMsg := "Enter — 0, число (напр. 1500, -300); 8 — пропустить остальные вопросы и добавить; 0 — отмена"
 	if a.cfg.ShowHints {
-		helpMsg += "\n" + color.Cyan("  → Сумма в рублях / валюте (напр. 1500, -500 или 0.0)")
+		helpMsg += "\n" + color.Cyan("  → Значение кэша (напр. 1500, -500 или 0.0)")
 	}
 	val := a.dialog(promptMsg, helpMsg)
 	switch {
@@ -295,7 +299,7 @@ func (a *App) askCashAdd() (float64, bool, bool) {
 	default:
 		c, err := calendar.ParseCash(val)
 		if err != nil {
-			fmt.Println(color.Red(errMark + " Некорректная сумма (введите число, напр. 1500 или -300)"))
+			fmt.Println(color.Red(errMark + " Некорректное значение кэша (введите число, напр. 1500 или -300)"))
 			return a.askCashAdd()
 		}
 		return c, true, false
@@ -426,7 +430,7 @@ func (a *App) resolveConflicts(iso, hhmm string) bool {
 
 // askRepeat asks whether to repeat and until when. An empty mode means "no
 // repeat"; ok=false means the user backed out of adding altogether.
-func (a *App) askRepeat(start time.Time) (string, time.Time, bool) {
+func (a *App) askRepeat(start time.Time) (string, []int, time.Time, bool) {
 	var mode string
 	promptMsg := "\nПовторять запись? (d — каждый день, w — каждую неделю, m — каждый месяц, Enter или 8 — нет)"
 	if a.cfg.ShowHints {
@@ -435,7 +439,7 @@ func (a *App) askRepeat(start time.Time) (string, time.Time, bool) {
 	raw := a.prompt(promptMsg)
 	switch {
 	case raw == "" || raw == "8":
-		return "", time.Time{}, true
+		return "", nil, time.Time{}, true
 	case match(raw, "d", "д"):
 		mode = "d"
 	case match(raw, "w", "н"):
@@ -444,23 +448,103 @@ func (a *App) askRepeat(start time.Time) (string, time.Time, bool) {
 		mode = "m"
 	default:
 		fmt.Println(color.Yellow(warnMark + " Не понял режим повтора, запись добавлена без повторов"))
-		return "", time.Time{}, true
+		return "", nil, time.Time{}, true
+	}
+
+	var repeatDays []int
+	if mode == "w" {
+		dayRaw := a.prompt("Повторять в определенные дни недели? (Enter — только в день создания, или: пн,вт,пт / будни / 1,2,5)")
+		if !isCancel(dayRaw) && dayRaw != "" && dayRaw != "8" {
+			repeatDays = parseWeekdayList(dayRaw)
+			if len(repeatDays) > 0 {
+				var names []string
+				ruDays := map[int]string{1: "Пн", 2: "Вт", 3: "Ср", 4: "Чт", 5: "Пт", 6: "Сб", 7: "Вс"}
+				for _, d := range repeatDays {
+					names = append(names, ruDays[d])
+				}
+				fmt.Printf("  → Выбраны дни: %s\n", strings.Join(names, ", "))
+			}
+		}
 	}
 
 	for {
-		s := a.prompt("До какой даты повторять включительно? (DD.MM.YYYY, 0 — без повторов)")
+		s := a.prompt("До какой даты повторять включительно? (DD.MM.YYYY, 'год' — до 31.12, 1m, 3m, 6m, 1y; 0 — без повторов)")
 		if isCancel(s) || a.stdinClosed {
-			return "", time.Time{}, true
+			return "", nil, time.Time{}, true
 		}
-		until, err := parser.ParseDate(s, a.today())
-		if err != nil {
-			fmt.Println(color.Red(errMark + " Не удалось распознать дату"))
-			continue
+		sLower := strings.ToLower(strings.TrimSpace(s))
+		var until time.Time
+		switch sLower {
+		case "год", "до конца года", "year", "y":
+			until = time.Date(start.Year(), 12, 31, 0, 0, 0, 0, start.Location())
+		case "1m", "1м", "месяц":
+			until = calendar.AddMonths(start, 1)
+		case "3m", "3м":
+			until = calendar.AddMonths(start, 3)
+		case "6m", "6м", "полгода":
+			until = calendar.AddMonths(start, 6)
+		case "1y", "1г":
+			until = calendar.AddMonths(start, 12)
+		default:
+			parsed, err := parser.ParseDate(s, a.today())
+			if err != nil {
+				fmt.Println(color.Red(errMark + " Не удалось распознать дату"))
+				continue
+			}
+			until = parsed
 		}
+
 		if until.Before(start) {
 			fmt.Println(color.Red(errMark + " Дата окончания раньше начальной"))
 			continue
 		}
-		return mode, until, true
+		return mode, repeatDays, until, true
 	}
+}
+
+func parseWeekdayList(input string) []int {
+	s := strings.ToLower(strings.TrimSpace(input))
+	if s == "" {
+		return nil
+	}
+	switch s {
+	case "будни", "workdays":
+		return []int{1, 2, 3, 4, 5}
+	case "выходные", "weekends":
+		return []int{6, 7}
+	case "все", "все дни", "all":
+		return []int{1, 2, 3, 4, 5, 6, 7}
+	}
+
+	tokens := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	})
+	var result []int
+	seen := map[int]bool{}
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		d := 0
+		switch tok {
+		case "пн", "mon", "monday", "1":
+			d = 1
+		case "вт", "tue", "tuesday", "2":
+			d = 2
+		case "ср", "wed", "wednesday", "3":
+			d = 3
+		case "чт", "thu", "thursday", "4":
+			d = 4
+		case "пт", "fri", "friday", "5":
+			d = 5
+		case "сб", "sat", "saturday", "6":
+			d = 6
+		case "вс", "sun", "sunday", "7", "0":
+			d = 7
+		}
+		if d > 0 && !seen[d] {
+			result = append(result, d)
+			seen[d] = true
+		}
+	}
+	sort.Ints(result)
+	return result
 }

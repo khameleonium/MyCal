@@ -18,7 +18,22 @@ const state = {
   selectedDate: (savedPeriodState && savedPeriodState.selectedDate) ? savedPeriodState.selectedDate : null,    // ISO date string if a single day is selected (YYYY-MM-DD), otherwise null
   rangeStart: (savedPeriodState && savedPeriodState.rangeStart) ? savedPeriodState.rangeStart : null,      // ISO date string (YYYY-MM-DD) for week / month / range
   rangeEnd: (savedPeriodState && savedPeriodState.rangeEnd) ? savedPeriodState.rangeEnd : null,        // ISO date string (YYYY-MM-DD) for week / month / range
-  selectedTypes: new Set(),
+  selectedTypes: null, // null means all types visible (no filter constraint)
+  selectedStatsTypes: null, // null means all types counted in statistics
+  selectedStatuses: null, // null means all statuses visible (no filter constraint)
+  selectedStatsStatuses: null, // null means all statuses counted in statistics
+  onlyUncounted: false, // true means display only records excluded from statistics
+  statusColors: {}, // map of status -> hex color
+  allKnownTypes: new Set(),
+  allKnownStatuses: new Set(),
+  filterCash: "all", // "all", "has_cash", "positive", "negative", "no_cash"
+  filterSeries: "all", // "all", "series_only", "single_only"
+  filterMinCash: null,
+  filterMaxCash: null,
+  filterMinDur: null,
+  filterMaxDur: null,
+  filterTimeFrom: "",
+  filterTimeTo: "",
   searchQuery: "",
   focusedId: null,
   calYear: (savedPeriodState && Number.isInteger(savedPeriodState.calYear)) ? savedPeriodState.calYear : new Date().getFullYear(),
@@ -54,6 +69,13 @@ const state = {
   calendarSettings: null,
   defaultVisibleFields: "",
   activeSettingsTab: "global",
+
+  // Filter Profiles and toggle memory
+  filterProfiles: {},
+  activeFilterProfile: "",
+  prevTypeState: {},
+  prevStatusState: {},
+  initialLoadDone: false,
 };
 
 // ======================== INITIALIZATION ========================
@@ -124,8 +146,27 @@ function initPeriodUI() {
 }
 
 async function loadInitialData() {
-  await Promise.all([fetchLocale(), fetchTypes(), fetchStatuses(), fetchConfig()]);
-  restoreSavedPeriod();
+  await Promise.all([fetchLocale(), fetchTypes(), fetchStatuses(), fetchConfig(), fetchFilterProfiles()]);
+
+  let restored = false;
+  let savedFilter = (state.config && state.config.last_filter) ? state.config.last_filter : null;
+  if (!savedFilter) {
+    try {
+      const raw = localStorage.getItem("mycal_last_filter");
+      if (raw) savedFilter = JSON.parse(raw);
+    } catch (e) {}
+  }
+
+  if (savedFilter) {
+    restored = restoreSavedFilter(savedFilter);
+  }
+
+  if (!restored) {
+    restoreSavedPeriod({ skipRefresh: true });
+  }
+
+  state.initialLoadDone = true;
+  await refreshData();
 }
 
 async function reloadAll() {
@@ -200,6 +241,7 @@ async function fetchTypes() {
   try {
     const data = await apiFetch("/api/types");
     state.types = data.types || [];
+    state.types.forEach(t => state.allKnownTypes.add(t));
     renderTypesFilter();
     updateTypeDatalist();
     updateTypeSelect();
@@ -213,8 +255,13 @@ async function fetchStatuses() {
     const data = await apiFetch("/api/statuses");
     if (data.statuses && data.statuses.length > 0) {
       state.statuses = data.statuses;
-      updateStatusSelect();
+      data.statuses.forEach(s => state.allKnownStatuses.add(s));
     }
+    if (data.colors) {
+      state.statusColors = { ...state.statusColors, ...data.colors };
+    }
+    updateStatusSelect();
+    renderStatusesFilter();
   } catch (e) {
     console.warn("Could not load statuses:", e);
   }
@@ -227,6 +274,12 @@ async function fetchConfig() {
     state.effectiveConfig = data.effective_config || data.config || {};
     state.calendarSettings = data.calendar_settings || null;
     state.defaultVisibleFields = data.default_visible_fields || "";
+    if (state.config.status_colors) {
+      state.statusColors = { ...state.statusColors, ...state.config.status_colors };
+    }
+    if (state.effectiveConfig && state.effectiveConfig.status_colors) {
+      state.statusColors = { ...state.statusColors, ...state.effectiveConfig.status_colors };
+    }
     state.lanIPs = Array.isArray(data.lan_ips) ? data.lan_ips : [];
     state.calendars = Array.isArray(data.calendars) ? data.calendars : [];
     state.activeSplitMode = data.active_split_mode || state.config.split_mode || "none";
@@ -323,8 +376,82 @@ async function refreshData() {
       params.set("period", "all");
     }
 
-    if (state.selectedTypes.size > 0) {
-      params.set("type", Array.from(state.selectedTypes).join(","));
+    if (state.selectedTypes !== null) {
+      if (state.selectedTypes.size === 0) {
+        params.set("type", "__none__");
+      } else {
+        params.set("type", Array.from(state.selectedTypes).join(","));
+      }
+      if (state.selectedStatsTypes === null) {
+        params.set("stats_type", "__all__");
+      }
+    }
+
+    if (state.selectedStatsTypes !== null) {
+      if (state.selectedStatsTypes.size === 0) {
+        params.set("stats_type", "__none__");
+      } else {
+        params.set("stats_type", Array.from(state.selectedStatsTypes).join(","));
+      }
+    }
+
+    if (state.selectedStatuses !== null) {
+      if (state.selectedStatuses.size === 0) {
+        params.set("status", "__none__");
+      } else {
+        params.set("status", Array.from(state.selectedStatuses).join(","));
+      }
+      if (state.selectedStatsStatuses === null) {
+        params.set("stats_status", "__all__");
+      }
+    }
+
+    if (state.selectedStatsStatuses !== null) {
+      if (state.selectedStatsStatuses.size === 0) {
+        params.set("stats_status", "__none__");
+      } else {
+        params.set("stats_status", Array.from(state.selectedStatsStatuses).join(","));
+      }
+    }
+
+    if (state.onlyUncounted) {
+      params.set("only_uncounted", "true");
+    }
+
+    if (state.filterCash && state.filterCash !== "all") {
+      params.set("cash_mode", state.filterCash);
+      if (state.filterCash === "has_cash") {
+        params.set("has_cash", "true");
+      } else if (state.filterCash === "no_cash") {
+        params.set("has_cash", "false");
+      }
+    }
+
+    if (state.filterMinCash !== null && state.filterMinCash !== undefined && state.filterMinCash !== "") {
+      params.set("min_cash", state.filterMinCash);
+    }
+    if (state.filterMaxCash !== null && state.filterMaxCash !== undefined && state.filterMaxCash !== "") {
+      params.set("max_cash", state.filterMaxCash);
+    }
+
+    if (state.filterSeries === "series_only") {
+      params.set("series", "series_only");
+    } else if (state.filterSeries === "single_only") {
+      params.set("series", "single_only");
+    }
+
+    if (state.filterMinDur !== null && state.filterMinDur !== undefined && state.filterMinDur !== "") {
+      params.set("min_dur", state.filterMinDur);
+    }
+    if (state.filterMaxDur !== null && state.filterMaxDur !== undefined && state.filterMaxDur !== "") {
+      params.set("max_dur", state.filterMaxDur);
+    }
+
+    if (state.filterTimeFrom) {
+      params.set("time_from", state.filterTimeFrom);
+    }
+    if (state.filterTimeTo) {
+      params.set("time_to", state.filterTimeTo);
     }
 
     if (state.searchQuery) {
@@ -348,6 +475,11 @@ async function refreshData() {
     renderMiniCalendar();
     syncPeriodButtons();
     renderStats(data);
+    renderFiltersSidebar();
+    renderActiveFiltersBar();
+    if (state.initialLoadDone) {
+      persistWebFilterState();
+    }
 
     // Keep focused session active or focus first
     if (state.sessions.length > 0) {
@@ -589,6 +721,19 @@ function updateSortHeadersUI() {
   }
 }
 
+function hexToRgba(hex, alpha) {
+  if (!hex || typeof hex !== "string") return `rgba(255, 255, 255, ${alpha})`;
+  let h = hex.replace("#", "").trim();
+  if (h.length === 3) {
+    h = h.split("").map(c => c + c).join("");
+  }
+  if (h.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
+  const r = parseInt(h.substring(0, 2), 16);
+  const g = parseInt(h.substring(2, 4), 16);
+  const b = parseInt(h.substring(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function renderSessionRowHTML(s) {
   const isSelected = s.id === state.focusedId;
   const isBatchChecked = state.selectedBatchIds.has(s.id);
@@ -613,9 +758,29 @@ function renderSessionRowHTML(s) {
     ? `<span class="row-note-preview" style="display: block; font-size: 0.74rem; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(s.notes)}</span>`
     : '';
 
+  // Ambient backlight / color styling
+  let rowStyle = "";
+  let backlightClass = "";
+  if (s.color) {
+    backlightClass = "has-backlight";
+    rowStyle = `border-left-color: ${s.color} !important; background: linear-gradient(90deg, ${hexToRgba(s.color, 0.16)}, transparent 65%);`;
+  }
+
+  // No stats badge
+  const noStatsBadge = s.no_stats
+    ? `<span class="row-nostats-icon" title="Не учитывается в статистике" style="color: var(--accent-orange); font-size: 0.75rem; margin-left: 4px; font-weight: bold; cursor: help;">⊘</span>`
+    : '';
+
+  // Custom status color
+  const customStatusColor = (s.status && state.statusColors && state.statusColors[s.status]) || '';
+  const statusStyle = customStatusColor
+    ? `style="border-color: ${customStatusColor}; color: ${customStatusColor}; background: ${hexToRgba(customStatusColor, 0.15)};"`
+    : '';
+
   return `
-    <div class="session-row ${isSelected ? 'selected' : ''} ${isBatchChecked ? 'batch-selected' : ''}" 
+    <div class="session-row ${isSelected ? 'selected' : ''} ${isBatchChecked ? 'batch-selected' : ''} ${backlightClass}" 
          data-id="${s.id}" 
+         style="${rowStyle}"
          onclick="onRowClick('${s.id}')"
          ondblclick="onRowDblClick('${s.id}')"
          oncontextmenu="onRowContextMenu(event, '${s.id}')">
@@ -628,6 +793,7 @@ function renderSessionRowHTML(s) {
       <span class="row-name" title="${escapeHtml(s.name)}">
         ${escapeHtml(s.name)}
         ${repeatIcon}
+        ${noStatsBadge}
         ${noteSnippet}
       </span>
       <div class="row-meta">
@@ -639,6 +805,7 @@ function renderSessionRowHTML(s) {
       </div>
       <div class="row-status-wrap" ${showStatus ? '' : 'style="display:none;"'}>
         <span class="status-pill ${statusClass}" 
+              ${statusStyle}
               onclick="onStatusPillClick(event, '${s.id}')" 
               title="Нажмите, чтобы изменить статус">
           ${escapeHtml(statusLabel)}
@@ -763,34 +930,403 @@ function renderFeed() {
   updateBatchUI();
 }
 
+function getAllAvailableTypes() {
+  (state.types || []).forEach(t => state.allKnownTypes.add(t));
+  state.sessions.forEach(s => {
+    if (s.type && s.type.trim() !== "") state.allKnownTypes.add(s.type);
+  });
+  const allTypes = Array.from(state.allKnownTypes);
+  if (state.sessions.some(s => !s.type || s.type.trim() === "") || allTypes.length === 0) {
+    if (!allTypes.includes("(без типа)")) {
+      allTypes.push("(без типа)");
+    }
+  }
+  return allTypes;
+}
+
+function getAllAvailableStatuses() {
+  const defaultStatuses = ["Активно", "Завершено", "В процессе", "Запланировано", "Пропущено", "Отменено"];
+  defaultStatuses.forEach(st => state.allKnownStatuses.add(st));
+  (state.statuses || []).forEach(st => state.allKnownStatuses.add(st));
+  state.sessions.forEach(s => {
+    if (s.status && s.status.trim() !== "") state.allKnownStatuses.add(s.status);
+  });
+  const allStatuses = Array.from(state.allKnownStatuses);
+  if (state.sessions.some(s => !s.status || s.status.trim() === "")) {
+    if (!allStatuses.includes("(без статуса)")) {
+      allStatuses.push("(без статуса)");
+    }
+  }
+  return allStatuses;
+}
+
+function isTypeSelected(t) {
+  if (state.selectedTypes === null) return true;
+  return state.selectedTypes.has(t);
+}
+
+function isTypeCounted(t) {
+  if (state.selectedStatsTypes === null) return true;
+  return state.selectedStatsTypes.has(t);
+}
+
+function isStatusSelected(st) {
+  if (state.selectedStatuses === null) return true;
+  return state.selectedStatuses.has(st);
+}
+
+function isStatusCounted(st) {
+  if (state.selectedStatsStatuses === null) return true;
+  return state.selectedStatsStatuses.has(st);
+}
+
 function renderTypesFilter() {
   const container = document.getElementById("typesFilterList");
   if (!container) return;
 
-  if (state.types.length === 0) {
+  const allTypes = getAllAvailableTypes();
+  if (allTypes.length === 0) {
     container.innerHTML = '<div style="color: var(--text-dim); font-size: 0.76rem; padding: 4px;">Типы не заданы</div>';
     return;
   }
 
-  let html = "";
-  for (const t of state.types) {
-    const isChecked = state.selectedTypes.size === 0 || state.selectedTypes.has(t);
-    const count = state.sessions.filter(s => s.type === t).length;
+  const noneShown = state.selectedTypes !== null && state.selectedTypes.size === 0;
+  const anyShown = !noneShown;
+
+  const noneCounted = state.selectedStatsTypes !== null && state.selectedStatsTypes.size === 0;
+  const anyCounted = !noneCounted;
+
+  let html = `
+    <div class="filter-row-col-headers">
+      <span class="cb-icons-group">
+        <span class="cb-icon header-cb ${anyShown ? '' : 'unchecked'}" 
+              onclick="toggleAllTypesShowHeader()" 
+              title="${anyShown ? 'Снять показ со всех типов' : 'Включить показ всех типов'}">${anyShown ? '[✓]' : '[ ]'}</span>
+        <span class="cb-stats-icon header-cb ${anyCounted ? 'active' : 'unchecked'}" 
+              onclick="toggleAllTypesStatsHeader()" 
+              title="${anyCounted ? 'Исключить все типы из учёта в статистике' : 'Включить учёт всех типов в статистике'}">${anyCounted ? '[#]' : '[ ]'}</span>
+      </span>
+      <span style="flex:1; padding-left: 2px;">Тип</span>
+    </div>
+  `;
+  for (const t of allTypes) {
+    const isShown = isTypeSelected(t);
+    const isCounted = isTypeCounted(t);
+    let count = 0;
+    if (t === "(без типа)") {
+      count = state.sessions.filter(s => !s.type || s.type.trim() === "").length;
+    } else {
+      count = state.sessions.filter(s => s.type && s.type.toLowerCase() === t.toLowerCase()).length;
+    }
 
     html += `
-      <div class="type-filter-row ${isChecked ? 'active' : ''}">
-        <div class="type-label-left" style="flex:1;cursor:pointer;" onclick="toggleTypeFilter('${escapeHtml(t)}')">
-          <span class="cb-icon ${isChecked ? '' : 'unchecked'}">${isChecked ? '[✓]' : '[ ]'}</span>
-          <span>${escapeHtml(t)}</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:4px;">
-          <span class="type-count-badge" onclick="toggleTypeFilter('${escapeHtml(t)}')">${count}</span>
-          <button type="button" class="btn-icon-subtle" title="Удалить тип «${escapeHtml(t)}» из списков" onclick="event.stopPropagation(); deleteType('${escapeHtml(t)}')">✕</button>
-        </div>
+      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(t)}" onclick="toggleTypeRow('${escapeHtml(t)}')">
+        <span class="cb-icons-group">
+          <span class="cb-icon ${isShown ? '' : 'unchecked'}" 
+                onclick="event.stopPropagation(); toggleTypeFilter('${escapeHtml(t)}')" 
+                title="${isShown ? 'Показывается в ленте (клик для скрытия)' : 'Скрыто из ленты (клик для показа)'}">${isShown ? '[✓]' : '[ ]'}</span>
+          <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
+                onclick="event.stopPropagation(); toggleTypeStatsFilter('${escapeHtml(t)}')" 
+                title="${isCounted ? 'Учитывается в статистике (клик для исключения)' : 'Исключено из статистики (клик для учёта)'}">${isCounted ? '[#]' : '[ ]'}</span>
+        </span>
+        <span class="type-name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:2px;" 
+              title="${escapeHtml(t)} (клик для переключения показа и учёта)">${escapeHtml(t)}</span>
+        <span class="type-count-badge">${count}</span>
+        ${t !== "(без типа)" ? `<button type="button" class="btn-icon-subtle" title="Удалить тип «${escapeHtml(t)}» из списков" onclick="event.stopPropagation(); deleteType('${escapeHtml(t)}')">✕</button>` : ''}
       </div>
     `;
   }
   container.innerHTML = html;
+}
+
+function renderStatusesFilter() {
+  const container = document.getElementById("statusesFilterList");
+  if (!container) return;
+
+  const allStatuses = getAllAvailableStatuses();
+  if (allStatuses.length === 0) {
+    container.innerHTML = '<div style="color: var(--text-dim); font-size: 0.76rem; padding: 4px;">Статусы не заданы</div>';
+    return;
+  }
+
+  const noneShown = state.selectedStatuses !== null && state.selectedStatuses.size === 0;
+  const anyShown = !noneShown;
+
+  const noneCounted = state.selectedStatsStatuses !== null && state.selectedStatsStatuses.size === 0;
+  const anyCounted = !noneCounted;
+
+  let html = `
+    <div class="filter-row-col-headers">
+      <span class="cb-icons-group">
+        <span class="cb-icon header-cb ${anyShown ? '' : 'unchecked'}" 
+              onclick="toggleAllStatusesShowHeader()" 
+              title="${anyShown ? 'Снять показ со всех статусов' : 'Включить показ всех статусов'}">${anyShown ? '[✓]' : '[ ]'}</span>
+        <span class="cb-stats-icon header-cb ${anyCounted ? 'active' : 'unchecked'}" 
+              onclick="toggleAllStatusesStatsHeader()" 
+              title="${anyCounted ? 'Исключить все статусы из учёта в статистике' : 'Включить учёт всех статусов в статистике'}">${anyCounted ? '[#]' : '[ ]'}</span>
+      </span>
+      <span style="flex:1; padding-left: 2px;">Статус</span>
+    </div>
+  `;
+  for (const st of allStatuses) {
+    const isShown = isStatusSelected(st);
+    const isCounted = isStatusCounted(st);
+    const customColor = (state.statusColors && state.statusColors[st]) || '';
+    let count = 0;
+    if (st === "(без статуса)") {
+      count = state.sessions.filter(s => !s.status || s.status.trim() === "").length;
+    } else {
+      count = state.sessions.filter(s => s.status && s.status.toLowerCase() === st.toLowerCase()).length;
+    }
+
+    const dotHtml = customColor ? `<span style="width:7px; height:7px; border-radius:50%; background:${customColor}; display:inline-block; margin-right:4px; flex-shrink:0;"></span>` : '';
+
+    html += `
+      <div class="type-filter-row ${isShown ? '' : 'dimmed'}" data-name="${escapeHtml(st)}" onclick="toggleStatusRow('${escapeHtml(st)}')">
+        <span class="cb-icons-group">
+          <span class="cb-icon ${isShown ? '' : 'unchecked'}" 
+                onclick="event.stopPropagation(); toggleStatusFilter('${escapeHtml(st)}')" 
+                title="${isShown ? 'Показывается в ленте (клик для скрытия)' : 'Скрыто из ленты (клик для показа)'}">${isShown ? '[✓]' : '[ ]'}</span>
+          <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
+                onclick="event.stopPropagation(); toggleStatusStatsFilter('${escapeHtml(st)}')" 
+                title="${isCounted ? 'Учитывается в статистике (клик для исключения)' : 'Исключено из статистики (клик для учёта)'}">${isCounted ? '[#]' : '[ ]'}</span>
+        </span>
+        ${dotHtml}
+        <span class="type-name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:2px;" 
+              title="${escapeHtml(st)} (клик для переключения показа и учёта)">${escapeHtml(st)}</span>
+        <span class="type-count-badge">${count}</span>
+      </div>
+    `;
+  }
+  container.innerHTML = html;
+}
+
+function renderFiltersSidebar() {
+  renderTypesFilter();
+  renderStatusesFilter();
+
+  // Update cash pills in sidebar
+  document.querySelectorAll("#cashFilterPills .filter-pill").forEach(btn => {
+    const val = btn.getAttribute("data-cash");
+    btn.classList.toggle("active", (state.filterCash || "all") === val);
+  });
+
+  // Update series pills in sidebar
+  document.querySelectorAll("#seriesFilterPills .filter-pill").forEach(btn => {
+    const val = btn.getAttribute("data-series");
+    btn.classList.toggle("active", (state.filterSeries || "all") === val);
+  });
+
+  // Update reset button in sidebar
+  const btnReset = document.getElementById("btnResetSidebarFilters");
+  if (btnReset) {
+    btnReset.style.display = getActiveFiltersCount() > 0 ? "inline-block" : "none";
+  }
+
+  // Update filter count badge on header button
+  const badge = document.getElementById("filterCountBadge");
+  const count = getActiveFiltersCount();
+  if (badge) {
+    badge.textContent = count;
+    badge.style.display = count > 0 ? "inline-block" : "none";
+  }
+}
+
+function getActiveFiltersCount() {
+  let count = 0;
+  if (state.selectedTypes !== null) count++;
+  if (state.selectedStatsTypes !== null) count++;
+  if (state.selectedStatuses !== null) count++;
+  if (state.selectedStatsStatuses !== null) count++;
+  if (state.onlyUncounted) count++;
+  if (state.filterCash !== "all" || state.filterMinCash !== null || state.filterMaxCash !== null) count++;
+  if (state.filterSeries !== "all") count++;
+  if (state.filterMinDur !== null || state.filterMaxDur !== null) count++;
+  if (state.filterTimeFrom || state.filterTimeTo) count++;
+  if (state.searchQuery && state.searchQuery.trim() !== "") count++;
+  return count;
+}
+
+function renderActiveFiltersBar() {
+  const bar = document.getElementById("activeFiltersBar");
+  const list = document.getElementById("activeFiltersList");
+  if (!bar || !list) return;
+
+  const count = getActiveFiltersCount();
+  if (count === 0) {
+    bar.style.display = "none";
+    list.innerHTML = "";
+    return;
+  }
+
+  bar.style.display = "flex";
+  let pills = "";
+
+  // Only uncounted pill
+  if (state.onlyUncounted) {
+    pills += `
+      <span class="active-filter-pill" style="border-color: var(--accent-orange); color: var(--accent-orange);">
+        <span>⚠️ Только неучтённые в статистике</span>
+        <span class="remove-pill" onclick="toggleOnlyUncountedFilter()" title="Снять фильтр">✕</span>
+      </span>
+    `;
+  }
+
+  // Types pills
+  if (state.selectedTypes !== null) {
+    if (state.selectedTypes.size === 0) {
+      pills += `
+        <span class="active-filter-pill">
+          <span>🏷️ Показ типов: все выключены</span>
+          <span class="remove-pill" onclick="toggleAllTypes(true)" title="Включить все типы">✕</span>
+        </span>
+      `;
+    } else {
+      state.selectedTypes.forEach(t => {
+        pills += `
+          <span class="active-filter-pill">
+            <span>🏷️ Показ: ${escapeHtml(t)}</span>
+            <span class="remove-pill" onclick="removeTypeFilter('${escapeHtml(t)}')" title="Удалить фильтр">✕</span>
+          </span>
+        `;
+      });
+    }
+  }
+
+  // Stats Types pill
+  if (state.selectedStatsTypes !== null) {
+    pills += `
+      <span class="active-filter-pill" style="border-color: rgba(56, 189, 248, 0.4);">
+        <span>📊 Учёт типов: ${state.selectedStatsTypes.size} выбр.</span>
+        <span class="remove-pill" onclick="toggleAllTypesStats(true)" title="Включить учёт всех типов">✕</span>
+      </span>
+    `;
+  }
+
+  // Statuses pills
+  if (state.selectedStatuses !== null) {
+    if (state.selectedStatuses.size === 0) {
+      pills += `
+        <span class="active-filter-pill">
+          <span>📌 Показ статусов: все выключены</span>
+          <span class="remove-pill" onclick="toggleAllStatuses(true)" title="Включить все статусы">✕</span>
+        </span>
+      `;
+    } else {
+      state.selectedStatuses.forEach(st => {
+        pills += `
+          <span class="active-filter-pill">
+            <span>📌 Показ: ${escapeHtml(st)}</span>
+            <span class="remove-pill" onclick="removeStatusFilter('${escapeHtml(st)}')" title="Удалить фильтр">✕</span>
+          </span>
+        `;
+      });
+    }
+  }
+
+  // Stats Statuses pill
+  if (state.selectedStatsStatuses !== null) {
+    pills += `
+      <span class="active-filter-pill" style="border-color: rgba(56, 189, 248, 0.4);">
+        <span>📊 Учёт статусов: ${state.selectedStatsStatuses.size} выбр.</span>
+        <span class="remove-pill" onclick="toggleAllStatusesStats(true)" title="Включить учёт всех статусов">✕</span>
+      </span>
+    `;
+  }
+
+  // Cash pill
+  if (state.filterCash === "has_cash") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>💰 С кэшем (≠ 0)</span>
+        <span class="remove-pill" onclick="setCashFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  } else if (state.filterCash === "positive") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>💰 Кэш &gt; 0</span>
+        <span class="remove-pill" onclick="setCashFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  } else if (state.filterCash === "negative") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>💰 Кэш &lt; 0</span>
+        <span class="remove-pill" onclick="setCashFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  } else if (state.filterCash === "no_cash") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>💰 Без кэша (= 0)</span>
+        <span class="remove-pill" onclick="setCashFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  }
+  if (state.filterMinCash !== null || state.filterMaxCash !== null) {
+    const minTxt = state.filterMinCash !== null ? `от ${state.filterMinCash}` : '';
+    const maxTxt = state.filterMaxCash !== null ? `до ${state.filterMaxCash}` : '';
+    pills += `
+      <span class="active-filter-pill">
+        <span>💰 Кэш: ${minTxt} ${maxTxt}</span>
+        <span class="remove-pill" onclick="clearCashRangeFilter()" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  }
+
+  // Series pill
+  if (state.filterSeries === "series_only") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>🔁 Только серии</span>
+        <span class="remove-pill" onclick="setSeriesFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  } else if (state.filterSeries === "single_only") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>🔁 Только одиночные</span>
+        <span class="remove-pill" onclick="setSeriesFilter('all')" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  }
+
+  // Duration pill
+  if (state.filterMinDur !== null || state.filterMaxDur !== null) {
+    const minTxt = state.filterMinDur !== null ? `от ${state.filterMinDur}м` : '';
+    const maxTxt = state.filterMaxDur !== null ? `до ${state.filterMaxDur}м` : '';
+    pills += `
+      <span class="active-filter-pill">
+        <span>⏱️ Длительность: ${minTxt} ${maxTxt}</span>
+        <span class="remove-pill" onclick="clearDurationFilter()" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  }
+
+  // Time pill
+  if (state.filterTimeFrom || state.filterTimeTo) {
+    const fromTxt = state.filterTimeFrom ? `с ${state.filterTimeFrom}` : '';
+    const toTxt = state.filterTimeTo ? `по ${state.filterTimeTo}` : '';
+    pills += `
+      <span class="active-filter-pill">
+        <span>🕒 Время: ${fromTxt} ${toTxt}</span>
+        <span class="remove-pill" onclick="clearTimeRangeFilter()" title="Удалить фильтр">✕</span>
+      </span>
+    `;
+  }
+
+  // Search query pill
+  if (state.searchQuery && state.searchQuery.trim() !== "") {
+    pills += `
+      <span class="active-filter-pill">
+        <span>🔍 «${escapeHtml(state.searchQuery)}»</span>
+        <span class="remove-pill" onclick="clearSearchFilter()" title="Очистить поиск">✕</span>
+      </span>
+    `;
+  }
+
+  list.innerHTML = pills;
 }
 
 function updateTypeDatalist() {
@@ -861,66 +1397,213 @@ function onInAppInputKeyDown(e) {
   }
 }
 
-// ----------------- TIME SELECT (DARK THEMED) -----------------
+// ----------------- TIME INPUT & WHEEL PICKER -----------------
 
-function updateTimeSelect(selectedVal) {
-  const sel = document.getElementById("formTime");
-  if (!sel) return;
-
-  const curVal = selectedVal !== undefined ? selectedVal : (sel.value || "10:00");
-  const standardHours = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}:00`);
-
-  let optionsHtml = "";
-  let hasSelected = false;
-
-  for (const h of standardHours) {
-    const isSel = h === curVal;
-    if (isSel) hasSelected = true;
-    optionsHtml += `<option value="${h}" ${isSel ? "selected" : ""}>${h}</option>`;
-  }
-
-  // If curVal is a custom non-round time (e.g. 14:30), add it at top
-  if (curVal && !standardHours.includes(curVal) && curVal !== "__custom__") {
-    optionsHtml = `<option value="${escapeHtml(curVal)}" selected>${escapeHtml(curVal)}</option>` + optionsHtml;
-    hasSelected = true;
-  }
-
-  optionsHtml += `<option value="__custom__">✏️ + Другое время...</option>`;
-  sel.innerHTML = optionsHtml;
-
-  if (curVal && curVal !== "__custom__") {
-    sel.value = curVal;
+function parseTimeString(input) {
+  if (!input) return null;
+  let s = String(input).trim();
+  if (!s) return null;
+  // Replace delimiters (. , - space) with ':'
+  s = s.replace(/[.\-\s,]+/g, ':');
+  let hh = 0, mm = 0;
+  if (s.includes(':')) {
+    const parts = s.split(':').filter(p => p !== '');
+    if (parts.length >= 2) {
+      hh = parseInt(parts[0], 10);
+      mm = parseInt(parts[1], 10);
+    } else if (parts.length === 1) {
+      hh = parseInt(parts[0], 10);
+      mm = 0;
+    } else {
+      return null;
+    }
   } else {
-    sel.value = "10:00";
+    switch (s.length) {
+      case 1:
+      case 2:
+        hh = parseInt(s, 10);
+        mm = 0;
+        break;
+      case 3:
+        hh = parseInt(s.slice(0, 1), 10);
+        mm = parseInt(s.slice(1), 10);
+        break;
+      case 4:
+        hh = parseInt(s.slice(0, 2), 10);
+        mm = parseInt(s.slice(2), 10);
+        break;
+      default:
+        return null;
+    }
+  }
+  if (isNaN(hh) || isNaN(mm)) return null;
+  if (hh === 24 && mm === 0) hh = 0;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}`;
+}
+
+function normalizeFormTimeInput(el) {
+  if (!el || !el.value) return;
+  const parsed = parseTimeString(el.value);
+  if (parsed) {
+    el.value = parsed;
+    el.classList.remove('input-error');
   }
 }
 
-function openCustomTimeModal() {
-  const sel = document.getElementById("formTime");
-  const cur = sel ? (sel.value !== "__custom__" ? sel.value : "10:00") : "10:00";
+function updateTimeSelect(selectedVal) {
+  const inp = document.getElementById("formTime");
+  if (!inp) return;
+  const curVal = selectedVal !== undefined ? selectedVal : (inp.value || "10:00");
+  const parsed = parseTimeString(curVal);
+  inp.value = parsed || "10:00";
+}
 
-  openInAppInputModal({
-    title: "Указать время начала",
-    label: "Введите время в формате ЧЧ:ММ (например, 14:30):",
-    hint: "[Ctrl+Enter] или [OK] — применить, [Esc] — отмена.",
-    placeholder: "14:30",
-    isMultiLine: false,
-    initialValue: cur,
-    onConfirm: (text) => {
-      let val = text.trim();
-      if (!val) {
-        updateTimeSelect();
-        return;
-      }
-      if (/^\d{1,2}:\d{2}$/.test(val)) {
-        const parts = val.split(":");
-        val = `${parts[0].padStart(2, "0")}:${parts[1]}`;
-      } else if (/^\d{1,2}$/.test(val)) {
-        val = `${val.padStart(2, "0")}:00`;
-      }
-      updateTimeSelect(val);
-    }
+let wheelState = {
+  hours: 10,
+  minutes: 0,
+  initialized: false,
+};
+
+function initTimeWheelScrollers() {
+  if (wheelState.initialized) return;
+  const hScroller = document.getElementById("wheelHoursScroller");
+  const mScroller = document.getElementById("wheelMinutesScroller");
+  if (!hScroller || !mScroller) return;
+
+  // Build 24 hours (00 to 23)
+  let hHtml = '<div class="time-wheel-spacer"></div>';
+  for (let i = 0; i < 24; i++) {
+    const val = String(i).padStart(2, '0');
+    hHtml += `<div class="time-wheel-item" data-val="${i}" onclick="selectWheelItem('hours', ${i})">${val}</div>`;
+  }
+  hHtml += '<div class="time-wheel-spacer"></div>';
+  hScroller.innerHTML = hHtml;
+
+  // Build 60 minutes (00 to 59)
+  let mHtml = '<div class="time-wheel-spacer"></div>';
+  for (let i = 0; i < 60; i++) {
+    const val = String(i).padStart(2, '0');
+    mHtml += `<div class="time-wheel-item" data-val="${i}" onclick="selectWheelItem('minutes', ${i})">${val}</div>`;
+  }
+  mHtml += '<div class="time-wheel-spacer"></div>';
+  mScroller.innerHTML = mHtml;
+
+  wheelState.initialized = true;
+}
+
+function openTimeWheelPickerModal() {
+  initTimeWheelScrollers();
+  const timeInp = document.getElementById("formTime");
+  const cur = timeInp ? parseTimeString(timeInp.value) || "10:00" : "10:00";
+  const [hStr, mStr] = cur.split(":");
+  wheelState.hours = parseInt(hStr, 10) || 0;
+  wheelState.minutes = parseInt(mStr, 10) || 0;
+
+  openModal("modalTimeWheelPicker");
+
+  // Sync scroll positions after modal displays
+  setTimeout(() => {
+    scrollWheelToValue('hours', wheelState.hours, false);
+    scrollWheelToValue('minutes', wheelState.minutes, false);
+    updateWheelDisplay();
+  }, 40);
+}
+
+function scrollWheelToValue(type, val, smooth = true) {
+  const scroller = document.getElementById(type === 'hours' ? 'wheelHoursScroller' : 'wheelMinutesScroller');
+  if (!scroller) return;
+  const itemHeight = 40;
+  const targetTop = val * itemHeight;
+  scroller.scrollTo({
+    top: targetTop,
+    behavior: smooth ? 'smooth' : 'auto'
   });
+  updateWheelSelectedClass(type, val);
+}
+
+function selectWheelItem(type, val) {
+  if (type === 'hours') wheelState.hours = val;
+  else wheelState.minutes = val;
+  scrollWheelToValue(type, val, true);
+  updateWheelDisplay();
+}
+
+function stepWheel(type, delta) {
+  if (type === 'hours') {
+    let next = (wheelState.hours + delta) % 24;
+    if (next < 0) next += 24;
+    wheelState.hours = next;
+    scrollWheelToValue('hours', wheelState.hours, true);
+  } else {
+    let next = (wheelState.minutes + delta) % 60;
+    if (next < 0) next += 60;
+    wheelState.minutes = next;
+    scrollWheelToValue('minutes', wheelState.minutes, true);
+  }
+  updateWheelDisplay();
+}
+
+let wheelScrollDebounce = null;
+function onWheelScroll(type) {
+  if (wheelScrollDebounce) clearTimeout(wheelScrollDebounce);
+  wheelScrollDebounce = setTimeout(() => {
+    const scroller = document.getElementById(type === 'hours' ? 'wheelHoursScroller' : 'wheelMinutesScroller');
+    if (!scroller) return;
+    const itemHeight = 40;
+    const maxVal = type === 'hours' ? 23 : 59;
+    let idx = Math.round(scroller.scrollTop / itemHeight);
+    if (idx < 0) idx = 0;
+    if (idx > maxVal) idx = maxVal;
+    if (type === 'hours') wheelState.hours = idx;
+    else wheelState.minutes = idx;
+    updateWheelSelectedClass(type, idx);
+    updateWheelDisplay();
+  }, 60);
+}
+
+function updateWheelSelectedClass(type, val) {
+  const scroller = document.getElementById(type === 'hours' ? 'wheelHoursScroller' : 'wheelMinutesScroller');
+  if (!scroller) return;
+  const items = scroller.querySelectorAll('.time-wheel-item');
+  items.forEach(it => {
+    const itVal = parseInt(it.dataset.val, 10);
+    it.classList.toggle('selected', itVal === val);
+  });
+}
+
+function updateWheelDisplay() {
+  const hEl = document.getElementById("twDisplayHours");
+  const mEl = document.getElementById("twDisplayMinutes");
+  if (hEl) hEl.textContent = String(wheelState.hours).padStart(2, '0');
+  if (mEl) mEl.textContent = String(wheelState.minutes).padStart(2, '0');
+}
+
+function setWheelTimePreset(preset) {
+  if (preset === 'now') {
+    const now = new Date();
+    wheelState.hours = now.getHours();
+    wheelState.minutes = now.getMinutes();
+  } else {
+    const parts = preset.split(':');
+    wheelState.hours = parseInt(parts[0], 10) || 0;
+    wheelState.minutes = parseInt(parts[1], 10) || 0;
+  }
+  scrollWheelToValue('hours', wheelState.hours, true);
+  scrollWheelToValue('minutes', wheelState.minutes, true);
+  updateWheelDisplay();
+}
+
+function confirmTimeWheelPicker() {
+  const hStr = String(wheelState.hours).padStart(2, '0');
+  const mStr = String(wheelState.minutes).padStart(2, '0');
+  const inp = document.getElementById("formTime");
+  if (inp) {
+    inp.value = `${hStr}:${mStr}`;
+    inp.classList.remove('input-error');
+  }
+  closeModal('modalTimeWheelPicker');
 }
 
 function updateTypeSelect(selectedVal) {
@@ -1004,42 +1687,68 @@ function updateStatusSelect(selectedVal) {
   }
 }
 
-function promptCustomStatusInForm() {
-  openInAppInputModal({
-    title: "Добавить статусы записей",
-    label: "Введите статусы записей (можно несколько, через Enter или точку с запятой):",
-    hint: "Каждый пункт с новой строки. [Ctrl+Enter] или [OK] — сохранить, [Esc] — отмена.",
-    placeholder: "В ожидании\nПеренесено",
-    isMultiLine: true,
-    initialValue: "",
-    onConfirm: async (text) => {
-      const lines = text.split(/[\n;]/).map(l => l.trim()).filter(Boolean);
-      if (lines.length === 0) {
-        updateStatusSelect();
-        return;
-      }
-      try {
-        const res = await apiFetch("/api/statuses", {
-          method: "POST",
-          body: JSON.stringify({ statuses: lines }),
-        });
-        if (res && Array.isArray(res.statuses)) {
-          state.statuses = res.statuses;
-        } else {
-          for (const line of lines) {
-            if (!state.statuses.includes(line)) state.statuses.push(line);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to persist statuses:", err);
-        for (const line of lines) {
-          if (!state.statuses.includes(line)) state.statuses.push(line);
-        }
-      }
-      updateStatusSelect(lines[0]);
-      renderSettingsManageLists();
+let pendingStatusCreationContext = null; // "form" or "popup"
+
+function openCreateStatusModal(context) {
+  pendingStatusCreationContext = context || "popup";
+  const nameInp = document.getElementById("createStatusNameInput");
+  if (nameInp) nameInp.value = "";
+  selectCreateStatusColor("#06b6d4");
+  openModal("modalCreateStatus");
+  setTimeout(() => {
+    if (nameInp) nameInp.focus();
+  }, 60);
+}
+
+function selectCreateStatusColor(color) {
+  const hiddenInp = document.getElementById("createStatusSelectedColor");
+  if (hiddenInp) hiddenInp.value = color;
+  document.querySelectorAll("#createStatusColorSwatches .color-swatch-btn").forEach(btn => {
+    if (btn.tagName.toLowerCase() === "label") {
+      btn.classList.toggle("active", !btn.getAttribute("data-color") && color && !["#06b6d4", "#22c55e", "#eab308", "#f97316", "#ef4444", "#a855f7", "#ec4899", "#64748b"].includes(color));
+    } else {
+      btn.classList.toggle("active", btn.getAttribute("data-color") === color);
     }
   });
+}
+
+async function submitCreateStatusModal(e) {
+  if (e && typeof e.preventDefault === "function") {
+    e.preventDefault();
+  }
+  const nameInp = document.getElementById("createStatusNameInput");
+  const name = nameInp ? nameInp.value.trim() : "";
+  if (!name) return;
+  const color = document.getElementById("createStatusSelectedColor")?.value || "#06b6d4";
+
+  try {
+    const res = await apiFetch("/api/statuses", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    });
+    if (res && Array.isArray(res.statuses)) {
+      state.statuses = res.statuses;
+    } else if (!state.statuses.includes(name)) {
+      state.statuses.push(name);
+    }
+    state.allKnownStatuses.add(name);
+    state.statusColors[name] = color;
+
+    closeModal("modalCreateStatus");
+    updateStatusSelect(name);
+    renderStatusesFilter();
+    renderSettingsManageLists();
+
+    if (pendingStatusCreationContext === "popup") {
+      await selectNewStatus(name);
+    }
+  } catch (err) {
+    alert("Не удалось создать статус: " + err.message);
+  }
+}
+
+function promptCustomStatusInForm() {
+  openCreateStatusModal("form");
 }
 
 function updateNamesDatalist() {
@@ -1186,14 +1895,22 @@ function renderStats(data) {
   const showCash = isFieldVisible("cash");
   const showType = isFieldVisible("type");
 
-  const totalHoursEl = document.getElementById("statsTotalHours")?.parentElement;
+  const totalHoursEl = document.getElementById("statsTotalHours")?.closest(".stat-col") || document.getElementById("statsTotalHours")?.parentElement;
   if (totalHoursEl) totalHoursEl.style.display = showDur ? "" : "none";
 
-  const totalCashElWrap = document.getElementById("statsTotalCash")?.parentElement;
+  const totalCashElWrap = document.getElementById("statsTotalCash")?.closest(".stat-col") || document.getElementById("statsTotalCash")?.parentElement;
   if (totalCashElWrap) totalCashElWrap.style.display = showCash ? "" : "none";
 
   const avgDurEl = document.getElementById("statsAvgDur");
   if (avgDurEl) avgDurEl.style.display = showDur ? "" : "none";
+
+  const heroEl = document.querySelector(".stats-hero-3");
+  if (heroEl) {
+    let visibleCols = 1;
+    if (showDur) visibleCols++;
+    if (showCash) visibleCols++;
+    heroEl.style.gridTemplateColumns = `repeat(${visibleCols}, minmax(0, 1fr))`;
+  }
 
   const breakdownTitle = document.querySelector(".stats-breakdown-title");
   const barsContainer = document.getElementById("statsBars");
@@ -1211,6 +1928,46 @@ function renderStats(data) {
   if (totalCashEl) {
     const totalCash = data.total_cash !== undefined ? data.total_cash : 0;
     totalCashEl.textContent = formatCash(totalCash);
+    totalCashEl.classList.remove("stat-yellow", "stat-green", "stat-red");
+    if (totalCash > 0) {
+      totalCashEl.classList.add("stat-green");
+    } else if (totalCash < 0) {
+      totalCashEl.classList.add("stat-red");
+    } else {
+      totalCashEl.classList.add("stat-yellow");
+    }
+  }
+
+  // Update Period Badge in Stats Header
+  const periodBadge = document.getElementById("statsPeriodBadge");
+  if (periodBadge) {
+    let pLabel = "Все";
+    if (state.currentPeriod === "month") pLabel = "Месяц";
+    else if (state.currentPeriod === "week") pLabel = "Неделя";
+    else if (state.currentPeriod === "today") pLabel = "Сегодня";
+    else if (state.currentPeriod === "range") pLabel = "Период";
+    else if (state.currentPeriod === "day") pLabel = "День";
+    periodBadge.textContent = pLabel;
+  }
+
+  // Uncounted in stats box & link
+  const uncountedBox = document.getElementById("statsUncountedBox");
+  const uncountedCountEl = document.getElementById("statsUncountedCount");
+  const excludedCount = data.excluded_count !== undefined ? data.excluded_count : 0;
+  if (uncountedBox && uncountedCountEl) {
+    uncountedCountEl.textContent = excludedCount;
+    if (excludedCount > 0 || state.onlyUncounted) {
+      uncountedBox.style.display = "block";
+      if (state.onlyUncounted) {
+        uncountedBox.style.background = "rgba(251, 146, 60, 0.2)";
+        uncountedBox.style.borderColor = "var(--accent-orange)";
+      } else {
+        uncountedBox.style.background = "rgba(251, 146, 60, 0.08)";
+        uncountedBox.style.borderColor = "rgba(251, 146, 60, 0.35)";
+      }
+    } else {
+      uncountedBox.style.display = "none";
+    }
   }
 
   // Breakdown by type
@@ -1242,8 +1999,8 @@ function renderStats(data) {
       barsHtml += `
         <div class="bar-row">
           <div class="bar-labels">
-            <span>${escapeHtml(type)}</span>
-            <span style="font-family: var(--font-mono);">${hrs} ч (${pct}%)</span>
+            <span class="bar-type-name">${escapeHtml(type)}</span>
+            <span class="bar-type-val">${hrs} ч (${pct}%)</span>
           </div>
           <div class="bar-track">
             <div class="bar-fill" style="width: ${pct}%; background: ${color};"></div>
@@ -1350,17 +2107,44 @@ function renderInspector(s) {
   }
 
   if (showStatus) {
+    const customStatusColor = (s.status && state.statusColors && state.statusColors[s.status]) || '';
+    const statusStyle = customStatusColor
+      ? `style="border-color: ${customStatusColor}; color: ${customStatusColor}; background: ${hexToRgba(customStatusColor, 0.15)};"`
+      : '';
     html += `
     <div class="detail-field">
       <span class="detail-label">Статус:</span>
       <span class="detail-val">
-        <span class="status-pill ${statusClass}" onclick="onStatusPillClick(event, '${s.id}')" title="Нажмите для смены статуса">
+        <span class="status-pill ${statusClass}" ${statusStyle} onclick="onStatusPillClick(event, '${s.id}')" title="Нажмите для смены статуса">
           ${escapeHtml(statusLabel)} ▾
         </span>
       </span>
     </div>
     `;
   }
+
+  // Stats accounting toggle
+  html += `
+    <div class="detail-field">
+      <span class="detail-label">В статистике:</span>
+      <span class="detail-val detail-val-editable" onclick="toggleSessionNoStats('${s.id}')" title="Нажмите, чтобы переключить учёт в статистике" style="color: ${s.no_stats ? 'var(--accent-orange)' : 'var(--accent-cyan)'}; font-weight: 600;">
+        ${s.no_stats ? '⊘ Исключена' : '✓ Учитывается'} ▾
+      </span>
+    </div>
+  `;
+
+  // Color backlight
+  const colorSwatch = s.color
+    ? `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:${s.color}; vertical-align:middle; margin-right:4px; box-shadow: 0 0 4px ${s.color};"></span>${s.color}`
+    : 'Без цвета';
+  html += `
+    <div class="detail-field">
+      <span class="detail-label">Цвет записи:</span>
+      <span class="detail-val detail-val-editable" onclick="openSessionColorPicker('${s.id}')" title="Нажмите для смены цвета подсветки">
+        ${colorSwatch} ▾
+      </span>
+    </div>
+  `;
 
   html += `
     <div class="detail-field">
@@ -1387,6 +2171,48 @@ function clearInspector() {
   document.getElementById("inspectorContent").innerHTML = `
     <div class="empty-hint">Выберите запись в списке для просмотра деталей</div>
   `;
+}
+
+async function toggleSessionNoStats(id) {
+  const sess = state.sessions.find(s => s.id === id);
+  if (!sess) return;
+  const newNoStats = !sess.no_stats;
+  try {
+    await apiFetch(`/api/sessions/${id}/field`, {
+      method: "PATCH",
+      body: JSON.stringify({ field: "no_stats", value: newNoStats }),
+    });
+    sess.no_stats = newNoStats;
+    renderFeed();
+    if (state.focusedId === id) {
+      renderInspector(sess);
+    }
+    refreshData();
+  } catch (err) {
+    alert("Не удалось изменить учёт в статистике: " + err.message);
+  }
+}
+
+function openSessionColorPicker(id) {
+  state.selectedBatchIds.clear();
+  state.selectedBatchIds.add(id);
+  openBatchColorPicker();
+}
+
+function ctxToggleStats() {
+  const id = state.contextTargetId || state.focusedId;
+  hideContextMenu();
+  if (id) {
+    toggleSessionNoStats(id);
+  }
+}
+
+function ctxChangeColor() {
+  const id = state.contextTargetId || state.focusedId;
+  hideContextMenu();
+  if (id) {
+    openSessionColorPicker(id);
+  }
 }
 
 // ======================== INTERACTION HANDLERS ========================
@@ -1454,12 +2280,14 @@ function renderStatusPickerPopup() {
 
   let html = statuses.map(st => {
     const meta = getStatusMeta(st);
+    const customColor = (state.statusColors && state.statusColors[st]) || '';
+    const dotStyle = customColor ? `background-color: ${customColor}; box-shadow: 0 0 6px ${customColor};` : '';
     return `
       <div style="display:flex;align-items:center;position:relative;">
         <button type="button" class="status-opt-btn" style="flex:1;padding-right:26px;" onclick="selectNewStatus('${escapeHtml(st)}')">
-          <span class="st-dot ${meta.dot}"></span>
+          <span class="st-dot ${meta.dot}" style="${dotStyle}"></span>
           <span>${escapeHtml(st)}</span>
-          <span class="st-icon">${meta.icon}</span>
+          <span class="st-icon" style="${customColor ? `color:${customColor};` : ''}">${meta.icon}</span>
         </button>
         <button type="button" class="status-del-btn" style="position:absolute;right:3px;" title="Удалить статус «${escapeHtml(st)}» из списков" onclick="event.stopPropagation(); deleteStatus('${escapeHtml(st)}')">✕</button>
       </div>
@@ -1556,45 +2384,7 @@ async function promptCustomStatus() {
   const id = state.statusPopupTargetId;
   hideStatusPopup();
   if (!isBatch && !id) return;
-
-  openInAppInputModal({
-    title: "Новый статус",
-    label: "Введите статус (можно несколько, через Enter или точку с запятой):",
-    hint: "Каждый пункт с новой строки. [Ctrl+Enter] или [OK] — сохранить, [Esc] — отмена.",
-    placeholder: "В ожидании",
-    isMultiLine: true,
-    initialValue: "",
-    onConfirm: async (text) => {
-      const lines = text.split(/[\n;]/).map(l => l.trim()).filter(Boolean);
-      if (lines.length === 0) return;
-      try {
-        const res = await apiFetch("/api/statuses", {
-          method: "POST",
-          body: JSON.stringify({ statuses: lines }),
-        });
-        if (res && Array.isArray(res.statuses)) {
-          state.statuses = res.statuses;
-        } else {
-          for (const line of lines) {
-            if (!state.statuses.includes(line)) state.statuses.push(line);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to persist statuses:", err);
-        for (const line of lines) {
-          if (!state.statuses.includes(line)) state.statuses.push(line);
-        }
-      }
-      updateStatusSelect(lines[0]);
-      renderSettingsManageLists();
-      if (isBatch) {
-        state.isBatchStatusPicker = true;
-      } else {
-        state.statusPopupTargetId = id;
-      }
-      await selectNewStatus(lines[0]);
-    }
-  });
+  openCreateStatusModal("popup");
 }
 
 async function deleteType(name) {
@@ -1611,7 +2401,9 @@ async function deleteType(name) {
     } else {
       state.types = state.types.filter(t => t !== name);
     }
-    state.selectedTypes.delete(name);
+    if (state.selectedTypes) {
+      state.selectedTypes.delete(name);
+    }
     renderTypesFilter();
     updateTypeDatalist();
     updateTypeSelect();
@@ -1706,8 +2498,10 @@ function ctxEdit() {
 }
 
 function ctxChangeStatus() {
+  const id = state.contextTargetId || state.focusedId;
   hideContextMenu();
-  const row = document.querySelector(`.session-row[data-id="${state.contextTargetId}"]`);
+  if (!id) return;
+  const row = document.querySelector(`.session-row[data-id="${id}"]`);
   const pill = row ? row.querySelector(".status-pill") : null;
   if (pill) {
     pill.click();
@@ -1853,31 +2647,31 @@ function getSavedPeriodState() {
   return null;
 }
 
-function restoreSavedPeriod() {
+function restoreSavedPeriod(options = {}) {
   const saved = getSavedPeriodState();
   if (!saved) {
-    setPeriod("month");
+    setPeriod("month", options);
     return;
   }
 
   const validPeriods = ["all", "today", "week", "month", "day", "range"];
   if (!validPeriods.includes(saved.period)) {
-    setPeriod("month");
+    setPeriod("month", options);
     return;
   }
 
   if (saved.period === "all") {
-    setPeriod("all");
+    setPeriod("all", options);
   } else if (saved.period === "today") {
-    setPeriod("today");
+    setPeriod("today", options);
   } else if (saved.period === "week") {
-    setPeriod("week");
+    setPeriod("week", options);
   } else if (saved.period === "month") {
     if (Number.isInteger(saved.calYear) && Number.isInteger(saved.calMonth) && saved.calMonth >= 0 && saved.calMonth <= 11) {
       state.calYear = saved.calYear;
       state.calMonth = saved.calMonth;
     }
-    setPeriod("month");
+    setPeriod("month", options);
   } else if (saved.period === "day" && saved.selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(saved.selectedDate)) {
     const y = parseInt(saved.selectedDate.slice(0, 4), 10);
     const m = parseInt(saved.selectedDate.slice(5, 7), 10) - 1;
@@ -1892,7 +2686,9 @@ function restoreSavedPeriod() {
     state.currentPage = 1;
     syncPeriodButtons();
     renderMiniCalendar();
-    refreshData();
+    if (!options.skipRefresh) {
+      refreshData();
+    }
     savePeriodState();
   } else if (saved.period === "range" && saved.rangeStart && saved.rangeEnd && /^\d{4}-\d{2}-\d{2}$/.test(saved.rangeStart) && /^\d{4}-\d{2}-\d{2}$/.test(saved.rangeEnd)) {
     const y = parseInt(saved.rangeStart.slice(0, 4), 10);
@@ -1901,9 +2697,9 @@ function restoreSavedPeriod() {
       state.calYear = y;
       state.calMonth = m;
     }
-    setPeriod("range", { start: saved.rangeStart, end: saved.rangeEnd });
+    setPeriod("range", { start: saved.rangeStart, end: saved.rangeEnd, skipRefresh: options.skipRefresh });
   } else {
-    setPeriod("month");
+    setPeriod("month", options);
   }
 }
 
@@ -1947,7 +2743,9 @@ function setPeriod(p, options = {}) {
 
   syncPeriodButtons();
   renderMiniCalendar();
-  refreshData();
+  if (!options.skipRefresh) {
+    refreshData();
+  }
   savePeriodState();
 }
 
@@ -2439,24 +3237,881 @@ function jumpToDay(iso) {
 }
 
 function toggleTypeFilter(t) {
-  if (state.selectedTypes.has(t)) {
+  const allTypes = getAllAvailableTypes();
+  if (state.selectedTypes === null) {
+    // Currently all types are active/visible: uncheck t
+    state.selectedTypes = new Set(allTypes);
+    state.selectedTypes.delete(t);
+  } else if (state.selectedTypes.has(t)) {
+    // Currently t is active: uncheck it
     state.selectedTypes.delete(t);
   } else {
+    // Currently t is inactive: check it
     state.selectedTypes.add(t);
+    // If all types are now selected, normalize to null (no filter constraint)
+    if (allTypes.length > 0 && state.selectedTypes.size >= allTypes.length) {
+      state.selectedTypes = null;
+    }
   }
-  renderTypesFilter();
+  renderFiltersSidebar();
   refreshData();
+}
+
+function toggleTypeStatsFilter(t) {
+  const allTypes = getAllAvailableTypes();
+  if (state.selectedStatsTypes === null) {
+    // Currently all types are counted in stats: uncheck t
+    state.selectedStatsTypes = new Set(allTypes);
+    state.selectedStatsTypes.delete(t);
+  } else if (state.selectedStatsTypes.has(t)) {
+    // Currently t is counted: uncheck it
+    state.selectedStatsTypes.delete(t);
+  } else {
+    // Currently t is not counted: check it
+    state.selectedStatsTypes.add(t);
+    if (allTypes.length > 0 && state.selectedStatsTypes.size >= allTypes.length) {
+      state.selectedStatsTypes = null;
+    }
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function removeTypeFilter(t) {
+  if (state.selectedTypes !== null) {
+    state.selectedTypes.delete(t);
+    const allTypes = getAllAvailableTypes();
+    if (state.selectedTypes.size === 0 || (allTypes.length > 0 && state.selectedTypes.size >= allTypes.length)) {
+      state.selectedTypes = null;
+    }
+    renderFiltersSidebar();
+    refreshData();
+  }
 }
 
 function toggleAllTypes(checkAll) {
   if (checkAll) {
-    state.selectedTypes.clear();
-    state.types.forEach(t => state.selectedTypes.add(t));
+    state.selectedTypes = null; // all active
   } else {
-    state.selectedTypes.clear();
+    state.selectedTypes = new Set(); // none active
   }
-  renderTypesFilter();
+  renderFiltersSidebar();
   refreshData();
+}
+
+function toggleAllTypesStats(checkAll) {
+  if (checkAll) {
+    state.selectedStatsTypes = null; // all counted
+  } else {
+    state.selectedStatsTypes = new Set(); // none counted
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleStatusFilter(st) {
+  const allStatuses = getAllAvailableStatuses();
+  if (state.selectedStatuses === null) {
+    // Currently all statuses are active/visible: uncheck st
+    state.selectedStatuses = new Set(allStatuses);
+    state.selectedStatuses.delete(st);
+  } else if (state.selectedStatuses.has(st)) {
+    // Currently st is active: uncheck it
+    state.selectedStatuses.delete(st);
+  } else {
+    // Currently st is inactive: check it
+    state.selectedStatuses.add(st);
+    if (allStatuses.length > 0 && state.selectedStatuses.size >= allStatuses.length) {
+      state.selectedStatuses = null;
+    }
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleStatusStatsFilter(st) {
+  const allStatuses = getAllAvailableStatuses();
+  if (state.selectedStatsStatuses === null) {
+    // Currently all statuses are counted in stats: uncheck st
+    state.selectedStatsStatuses = new Set(allStatuses);
+    state.selectedStatsStatuses.delete(st);
+  } else if (state.selectedStatsStatuses.has(st)) {
+    // Currently st is counted: uncheck it
+    state.selectedStatsStatuses.delete(st);
+  } else {
+    // Currently st is not counted: check it
+    state.selectedStatsStatuses.add(st);
+    if (allStatuses.length > 0 && state.selectedStatsStatuses.size >= allStatuses.length) {
+      state.selectedStatsStatuses = null;
+    }
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function removeStatusFilter(st) {
+  if (state.selectedStatuses !== null) {
+    state.selectedStatuses.delete(st);
+    const allStatuses = getAllAvailableStatuses();
+    if (state.selectedStatuses.size === 0 || (allStatuses.length > 0 && state.selectedStatuses.size >= allStatuses.length)) {
+      state.selectedStatuses = null;
+    }
+    renderFiltersSidebar();
+    refreshData();
+  }
+}
+
+function toggleAllStatuses(checkAll) {
+  if (checkAll) {
+    state.selectedStatuses = null; // all active
+  } else {
+    state.selectedStatuses = new Set(); // none active
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleAllStatusesStats(checkAll) {
+  if (checkAll) {
+    state.selectedStatsStatuses = null; // all counted
+  } else {
+    state.selectedStatsStatuses = new Set(); // none counted
+  }
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleTypeRow(t) {
+  if (!state.prevTypeState) state.prevTypeState = {};
+  const allTypes = getAllAvailableTypes();
+  const isShown = isTypeSelected(t);
+  const isCounted = isTypeCounted(t);
+
+  if (isShown || isCounted) {
+    state.prevTypeState[t] = { shown: isShown, counted: isCounted };
+
+    if (state.selectedTypes === null) {
+      state.selectedTypes = new Set(allTypes);
+    }
+    state.selectedTypes.delete(t);
+
+    if (state.selectedStatsTypes === null) {
+      state.selectedStatsTypes = new Set(allTypes);
+    }
+    state.selectedStatsTypes.delete(t);
+  } else {
+    const prev = state.prevTypeState[t] || { shown: true, counted: true };
+
+    if (prev.shown) {
+      if (state.selectedTypes !== null) {
+        state.selectedTypes.add(t);
+        if (allTypes.length > 0 && state.selectedTypes.size >= allTypes.length) {
+          state.selectedTypes = null;
+        }
+      }
+    } else {
+      if (state.selectedTypes === null) {
+        state.selectedTypes = new Set(allTypes);
+      }
+      state.selectedTypes.delete(t);
+    }
+
+    if (prev.counted) {
+      if (state.selectedStatsTypes !== null) {
+        state.selectedStatsTypes.add(t);
+        if (allTypes.length > 0 && state.selectedStatsTypes.size >= allTypes.length) {
+          state.selectedStatsTypes = null;
+        }
+      }
+    } else {
+      if (state.selectedStatsTypes === null) {
+        state.selectedStatsTypes = new Set(allTypes);
+      }
+      state.selectedStatsTypes.delete(t);
+    }
+  }
+
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleStatusRow(st) {
+  if (!state.prevStatusState) state.prevStatusState = {};
+  const allStatuses = getAllAvailableStatuses();
+  const isShown = isStatusSelected(st);
+  const isCounted = isStatusCounted(st);
+
+  if (isShown || isCounted) {
+    state.prevStatusState[st] = { shown: isShown, counted: isCounted };
+
+    if (state.selectedStatuses === null) {
+      state.selectedStatuses = new Set(allStatuses);
+    }
+    state.selectedStatuses.delete(st);
+
+    if (state.selectedStatsStatuses === null) {
+      state.selectedStatsStatuses = new Set(allStatuses);
+    }
+    state.selectedStatsStatuses.delete(st);
+  } else {
+    const prev = state.prevStatusState[st] || { shown: true, counted: true };
+
+    if (prev.shown) {
+      if (state.selectedStatuses !== null) {
+        state.selectedStatuses.add(st);
+        if (allStatuses.length > 0 && state.selectedStatuses.size >= allStatuses.length) {
+          state.selectedStatuses = null;
+        }
+      }
+    } else {
+      if (state.selectedStatuses === null) {
+        state.selectedStatuses = new Set(allStatuses);
+      }
+      state.selectedStatuses.delete(st);
+    }
+
+    if (prev.counted) {
+      if (state.selectedStatsStatuses !== null) {
+        state.selectedStatsStatuses.add(st);
+        if (allStatuses.length > 0 && state.selectedStatsStatuses.size >= allStatuses.length) {
+          state.selectedStatsStatuses = null;
+        }
+      }
+    } else {
+      if (state.selectedStatsStatuses === null) {
+        state.selectedStatsStatuses = new Set(allStatuses);
+      }
+      state.selectedStatsStatuses.delete(st);
+    }
+  }
+
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function toggleAllTypesShowHeader() {
+  const noneShown = state.selectedTypes !== null && state.selectedTypes.size === 0;
+  if (!noneShown) {
+    toggleAllTypes(false);
+  } else {
+    toggleAllTypes(true);
+  }
+}
+
+function toggleAllTypesStatsHeader() {
+  const noneCounted = state.selectedStatsTypes !== null && state.selectedStatsTypes.size === 0;
+  if (!noneCounted) {
+    toggleAllTypesStats(false);
+  } else {
+    toggleAllTypesStats(true);
+  }
+}
+
+function toggleAllStatusesShowHeader() {
+  const noneShown = state.selectedStatuses !== null && state.selectedStatuses.size === 0;
+  if (!noneShown) {
+    toggleAllStatuses(false);
+  } else {
+    toggleAllStatuses(true);
+  }
+}
+
+function toggleAllStatusesStatsHeader() {
+  const noneCounted = state.selectedStatsStatuses !== null && state.selectedStatsStatuses.size === 0;
+  if (!noneCounted) {
+    toggleAllStatusesStats(false);
+  } else {
+    toggleAllStatusesStats(true);
+  }
+}
+
+// ======================== FILTER PROFILES ========================
+
+async function fetchFilterProfiles() {
+  try {
+    const data = await apiFetch("/api/filter-profiles");
+    state.filterProfiles = data.profiles || {};
+    updateFilterProfilesUI();
+  } catch (e) {
+    console.warn("Could not load filter profiles:", e);
+  }
+}
+
+function updateFilterProfilesUI() {
+  const selects = [
+    document.getElementById("filterProfileSelect"),
+    document.getElementById("modalFilterProfileSelect"),
+  ];
+
+  const profileNames = Object.keys(state.filterProfiles || {}).sort((a, b) => a.localeCompare(b, "ru"));
+
+  selects.forEach(sel => {
+    if (!sel) return;
+    const currentVal = sel.value || state.activeFilterProfile || "";
+    let html = `<option value="">(Профиль не выбран)</option>`;
+    profileNames.forEach(name => {
+      html += `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`;
+    });
+    sel.innerHTML = html;
+    if (state.filterProfiles && state.filterProfiles[currentVal]) {
+      sel.value = currentVal;
+    } else if (state.activeFilterProfile && state.filterProfiles && state.filterProfiles[state.activeFilterProfile]) {
+      sel.value = state.activeFilterProfile;
+    } else {
+      sel.value = "";
+    }
+  });
+
+  const hasActive = !!(state.activeFilterProfile && state.filterProfiles && state.filterProfiles[state.activeFilterProfile]);
+  const btnDeleteSidebar = document.getElementById("btnDeleteFilterProfile");
+  if (btnDeleteSidebar) {
+    btnDeleteSidebar.style.display = hasActive ? "inline-block" : "none";
+  }
+  const btnDeleteModal = document.getElementById("modalBtnDeleteFilterProfile");
+  if (btnDeleteModal) {
+    btnDeleteModal.style.display = hasActive ? "inline-block" : "none";
+  }
+}
+
+function onFilterProfileChange(profileName) {
+  state.activeFilterProfile = profileName || "";
+  updateFilterProfilesUI();
+  if (!profileName) return;
+
+  const profile = state.filterProfiles ? state.filterProfiles[profileName] : null;
+  if (!profile) return;
+
+  applyFilterProfile(profile);
+}
+
+function applyFilterProfile(p) {
+  if (!p) return;
+
+  // Types
+  if (!p.types || p.types.includes("__all__")) {
+    state.selectedTypes = null;
+  } else if (p.types.includes("__none__")) {
+    state.selectedTypes = new Set();
+  } else {
+    state.selectedTypes = new Set(p.types);
+  }
+
+  // Stats Types
+  if (!p.stats_types || p.stats_types.includes("__all__")) {
+    state.selectedStatsTypes = null;
+  } else if (p.stats_types.includes("__none__")) {
+    state.selectedStatsTypes = new Set();
+  } else {
+    state.selectedStatsTypes = new Set(p.stats_types);
+  }
+
+  // Statuses
+  if (!p.statuses || p.statuses.includes("__all__")) {
+    state.selectedStatuses = null;
+  } else if (p.statuses.includes("__none__")) {
+    state.selectedStatuses = new Set();
+  } else {
+    state.selectedStatuses = new Set(p.statuses);
+  }
+
+  // Stats Statuses
+  if (!p.stats_statuses || p.stats_statuses.includes("__all__")) {
+    state.selectedStatsStatuses = null;
+  } else if (p.stats_statuses.includes("__none__")) {
+    state.selectedStatsStatuses = new Set();
+  } else {
+    state.selectedStatsStatuses = new Set(p.stats_statuses);
+  }
+
+  // Cash
+  state.filterCash = p.cash_mode || "all";
+  state.filterMinCash = (p.min_cash !== undefined && p.min_cash !== null && p.min_cash !== "") ? parseFloat(p.min_cash) : null;
+  state.filterMaxCash = (p.max_cash !== undefined && p.max_cash !== null && p.max_cash !== "") ? parseFloat(p.max_cash) : null;
+
+  // Series
+  state.filterSeries = p.series || "all";
+
+  // Duration
+  state.filterMinDur = (p.min_dur && p.min_dur > 0) ? p.min_dur : null;
+  state.filterMaxDur = (p.max_dur && p.max_dur > 0) ? p.max_dur : null;
+
+  // Time
+  state.filterTimeFrom = p.time_from || "";
+  state.filterTimeTo = p.time_to || "";
+
+  // Only uncounted
+  state.onlyUncounted = !!p.only_uncounted;
+
+  // Search
+  state.searchQuery = p.search_query || "";
+  const sInp = document.getElementById("topSearchInput") || document.getElementById("searchInput");
+  if (sInp) sInp.value = state.searchQuery;
+
+  // Period
+  if (p.period) {
+    if (p.period.startsWith("custom:") || p.period.startsWith("range:")) {
+      const parts = p.period.split(":");
+      if (parts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) && /^\d{4}-\d{2}-\d{2}$/.test(parts[2])) {
+        const y = parseInt(parts[1].slice(0, 4), 10);
+        const m = parseInt(parts[1].slice(5, 7), 10) - 1;
+        if (!isNaN(y) && !isNaN(m)) {
+          state.calYear = y;
+          state.calMonth = m;
+        }
+        setPeriod("range", { start: parts[1], end: parts[2], skipRefresh: true });
+      } else {
+        setPeriod("range", { skipRefresh: true });
+      }
+    } else if (p.period.startsWith("day:")) {
+      const parts = p.period.split(":");
+      if (parts.length >= 2 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1])) {
+        const y = parseInt(parts[1].slice(0, 4), 10);
+        const m = parseInt(parts[1].slice(5, 7), 10) - 1;
+        if (!isNaN(y) && !isNaN(m)) {
+          state.calYear = y;
+          state.calMonth = m;
+        }
+        state.selectedDate = parts[1];
+        setPeriod("day", { skipRefresh: true });
+      } else {
+        setPeriod("today", { skipRefresh: true });
+      }
+    } else {
+      setPeriod(p.period, { skipRefresh: true });
+    }
+  }
+
+  // Sync inputs
+  const minCashInp = document.getElementById("filterMinCashInput");
+  if (minCashInp) minCashInp.value = state.filterMinCash !== null ? state.filterMinCash : "";
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  if (maxCashInp) maxCashInp.value = state.filterMaxCash !== null ? state.filterMaxCash : "";
+  const minDurInp = document.getElementById("filterMinDurInput");
+  if (minDurInp) minDurInp.value = state.filterMinDur !== null ? state.filterMinDur : "";
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  if (maxDurInp) maxDurInp.value = state.filterMaxDur !== null ? state.filterMaxDur : "";
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  if (timeFromInp) timeFromInp.value = state.filterTimeFrom || "";
+  const timeToInp = document.getElementById("filterTimeToInput");
+  if (timeToInp) timeToInp.value = state.filterTimeTo || "";
+
+  renderFiltersSidebar();
+  renderActiveFiltersBar();
+  refreshData();
+
+  // If modal is open, re-populate modal inputs and lists
+  const modalFilter = document.getElementById("modalFilter");
+  if (modalFilter && modalFilter.open) {
+    openFilterModal();
+  }
+}
+
+function saveCurrentFilterProfile() {
+  const currentName = state.activeFilterProfile || "";
+  openInAppInputModal({
+    title: "Сохранить профиль фильтров",
+    label: "Название профиля:",
+    placeholder: "Например: Рабочие задачи, Записи с кэшем...",
+    initialValue: currentName,
+    isMultiLine: false,
+    onConfirm: async (val) => {
+      const name = (val || "").trim();
+      if (!name) return;
+
+      const profile = {
+        name: name,
+        types: state.selectedTypes === null ? ["__all__"] : (state.selectedTypes.size === 0 ? ["__none__"] : Array.from(state.selectedTypes)),
+        stats_types: state.selectedStatsTypes === null ? ["__all__"] : (state.selectedStatsTypes.size === 0 ? ["__none__"] : Array.from(state.selectedStatsTypes)),
+        statuses: state.selectedStatuses === null ? ["__all__"] : (state.selectedStatuses.size === 0 ? ["__none__"] : Array.from(state.selectedStatuses)),
+        stats_statuses: state.selectedStatsStatuses === null ? ["__all__"] : (state.selectedStatsStatuses.size === 0 ? ["__none__"] : Array.from(state.selectedStatsStatuses)),
+        cash_mode: state.filterCash || "all",
+        min_cash: state.filterMinCash !== null ? String(state.filterMinCash) : "",
+        max_cash: state.filterMaxCash !== null ? String(state.filterMaxCash) : "",
+        series: state.filterSeries || "all",
+        min_dur: state.filterMinDur !== null ? Number(state.filterMinDur) : 0,
+        max_dur: state.filterMaxDur !== null ? Number(state.filterMaxDur) : 0,
+        time_from: state.filterTimeFrom || "",
+        time_to: state.filterTimeTo || "",
+        only_uncounted: !!state.onlyUncounted,
+        search_query: state.searchQuery || "",
+        period: state.currentPeriod || "month",
+      };
+
+      try {
+        const resp = await apiFetch("/api/filter-profiles", {
+          method: "POST",
+          body: JSON.stringify(profile),
+        });
+        if (resp && resp.profiles) {
+          state.filterProfiles = resp.profiles;
+        } else {
+          state.filterProfiles[name] = profile;
+        }
+        state.activeFilterProfile = name;
+        updateFilterProfilesUI();
+      } catch (err) {
+        alert("Ошибка сохранения профиля: " + err.message);
+      }
+    }
+  });
+}
+
+async function deleteCurrentFilterProfile() {
+  const name = state.activeFilterProfile;
+  if (!name) return;
+
+  if (!confirm(`Удалить профиль фильтров «${name}»?`)) return;
+
+  try {
+    const resp = await apiFetch(`/api/filter-profiles/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    if (resp && resp.profiles) {
+      state.filterProfiles = resp.profiles;
+    } else {
+      delete state.filterProfiles[name];
+    }
+    state.activeFilterProfile = "";
+    updateFilterProfilesUI();
+  } catch (err) {
+    alert("Ошибка удаления профиля: " + err.message);
+  }
+}
+
+function toggleOnlyUncountedFilter() {
+  state.onlyUncounted = !state.onlyUncounted;
+  renderFiltersSidebar();
+  renderActiveFiltersBar();
+  refreshData();
+}
+
+function setCashFilter(mode) {
+  state.filterCash = mode;
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function setSeriesFilter(mode) {
+  state.filterSeries = mode;
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function clearCashRangeFilter() {
+  state.filterMinCash = null;
+  state.filterMaxCash = null;
+  const minInp = document.getElementById("filterMinCashInput");
+  const maxInp = document.getElementById("filterMaxCashInput");
+  if (minInp) minInp.value = "";
+  if (maxInp) maxInp.value = "";
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function clearDurationFilter() {
+  state.filterMinDur = null;
+  state.filterMaxDur = null;
+  const minInp = document.getElementById("filterMinDurInput");
+  const maxInp = document.getElementById("filterMaxDurInput");
+  if (minInp) minInp.value = "";
+  if (maxInp) maxInp.value = "";
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function clearTimeRangeFilter() {
+  state.filterTimeFrom = "";
+  state.filterTimeTo = "";
+  const fromInp = document.getElementById("filterTimeFromInput");
+  const toInp = document.getElementById("filterTimeToInput");
+  if (fromInp) fromInp.value = "";
+  if (toInp) toInp.value = "";
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function clearSearchFilter() {
+  state.searchQuery = "";
+  const inp = document.getElementById("topSearchInput");
+  if (inp) inp.value = "";
+  renderFiltersSidebar();
+  refreshData();
+}
+
+function clearAllFilters() {
+  state.selectedTypes = null;
+  state.selectedStatsTypes = null;
+  state.selectedStatuses = null;
+  state.selectedStatsStatuses = null;
+  state.onlyUncounted = false;
+  state.filterCash = "all";
+  state.filterSeries = "all";
+  state.filterMinCash = null;
+  state.filterMaxCash = null;
+  state.filterMinDur = null;
+  state.filterMaxDur = null;
+  state.filterTimeFrom = "";
+  state.filterTimeTo = "";
+  state.searchQuery = "";
+
+  const searchInp = document.getElementById("topSearchInput");
+  if (searchInp) searchInp.value = "";
+  const minCashInp = document.getElementById("filterMinCashInput");
+  if (minCashInp) minCashInp.value = "";
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  if (maxCashInp) maxCashInp.value = "";
+  const minDurInp = document.getElementById("filterMinDurInput");
+  if (minDurInp) minDurInp.value = "";
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  if (maxDurInp) maxDurInp.value = "";
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  if (timeFromInp) timeFromInp.value = "";
+  const timeToInp = document.getElementById("filterTimeToInput");
+  if (timeToInp) timeToInp.value = "";
+
+  checkAllModalTypes(true);
+  checkAllModalStatuses(true);
+  checkAllModalTypesCounted(true);
+  checkAllModalStatusesCounted(true);
+  state.activeFilterProfile = "";
+  updateFilterProfilesUI();
+
+  renderFiltersSidebar();
+  renderActiveFiltersBar();
+  persistWebFilterState(true);
+  refreshData();
+}
+
+function restoreSavedFilter(p) {
+  if (!p) return false;
+
+  // Types
+  if (!p.types || p.types.includes("__all__")) {
+    state.selectedTypes = null;
+  } else if (p.types.includes("__none__")) {
+    state.selectedTypes = new Set();
+  } else {
+    state.selectedTypes = new Set(p.types);
+  }
+
+  // Stats Types
+  if (!p.stats_types || p.stats_types.includes("__all__")) {
+    state.selectedStatsTypes = null;
+  } else if (p.stats_types.includes("__none__")) {
+    state.selectedStatsTypes = new Set();
+  } else {
+    state.selectedStatsTypes = new Set(p.stats_types);
+  }
+
+  // Statuses
+  if (!p.statuses || p.statuses.includes("__all__")) {
+    state.selectedStatuses = null;
+  } else if (p.statuses.includes("__none__")) {
+    state.selectedStatuses = new Set();
+  } else {
+    state.selectedStatuses = new Set(p.statuses);
+  }
+
+  // Stats Statuses
+  if (!p.stats_statuses || p.stats_statuses.includes("__all__")) {
+    state.selectedStatsStatuses = null;
+  } else if (p.stats_statuses.includes("__none__")) {
+    state.selectedStatsStatuses = new Set();
+  } else {
+    state.selectedStatsStatuses = new Set(p.stats_statuses);
+  }
+
+  // Cash
+  state.filterCash = p.cash_mode || "all";
+  state.filterMinCash = (p.min_cash !== undefined && p.min_cash !== null && p.min_cash !== "") ? parseFloat(p.min_cash) : null;
+  state.filterMaxCash = (p.max_cash !== undefined && p.max_cash !== null && p.max_cash !== "") ? parseFloat(p.max_cash) : null;
+
+  // Series
+  state.filterSeries = p.series || "all";
+
+  // Duration
+  state.filterMinDur = (p.min_dur && p.min_dur > 0) ? p.min_dur : null;
+  state.filterMaxDur = (p.max_dur && p.max_dur > 0) ? p.max_dur : null;
+
+  // Time
+  state.filterTimeFrom = p.time_from || "";
+  state.filterTimeTo = p.time_to || "";
+
+  // Only uncounted
+  state.onlyUncounted = !!p.only_uncounted;
+
+  // Search
+  state.searchQuery = p.search_query || "";
+  const sInp = document.getElementById("topSearchInput") || document.getElementById("searchInput");
+  if (sInp) sInp.value = state.searchQuery;
+
+  // Sync inputs
+  const minCashInp = document.getElementById("filterMinCashInput");
+  if (minCashInp) minCashInp.value = state.filterMinCash !== null ? state.filterMinCash : "";
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  if (maxCashInp) maxCashInp.value = state.filterMaxCash !== null ? state.filterMaxCash : "";
+  const minDurInp = document.getElementById("filterMinDurInput");
+  if (minDurInp) minDurInp.value = state.filterMinDur !== null ? state.filterMinDur : "";
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  if (maxDurInp) maxDurInp.value = state.filterMaxDur !== null ? state.filterMaxDur : "";
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  if (timeFromInp) timeFromInp.value = state.filterTimeFrom || "";
+  const timeToInp = document.getElementById("filterTimeToInput");
+  if (timeToInp) timeToInp.value = state.filterTimeTo || "";
+
+  if (p.name) {
+    state.activeFilterProfile = p.name;
+    updateFilterProfilesUI();
+  }
+
+  // Period
+  if (p.period) {
+    if (p.period.startsWith("custom:") || p.period.startsWith("range:")) {
+      const parts = p.period.split(":");
+      if (parts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) && /^\d{4}-\d{2}-\d{2}$/.test(parts[2])) {
+        const y = parseInt(parts[1].slice(0, 4), 10);
+        const m = parseInt(parts[1].slice(5, 7), 10) - 1;
+        if (!isNaN(y) && !isNaN(m)) {
+          state.calYear = y;
+          state.calMonth = m;
+        }
+        setPeriod("range", { start: parts[1], end: parts[2], skipRefresh: true });
+      } else {
+        setPeriod("range", { skipRefresh: true });
+      }
+    } else if (p.period.startsWith("day:")) {
+      const parts = p.period.split(":");
+      if (parts.length >= 2 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1])) {
+        const y = parseInt(parts[1].slice(0, 4), 10);
+        const m = parseInt(parts[1].slice(5, 7), 10) - 1;
+        if (!isNaN(y) && !isNaN(m)) {
+          state.calYear = y;
+          state.calMonth = m;
+        }
+        state.selectedDate = parts[1];
+        setPeriod("day", { skipRefresh: true });
+      } else {
+        setPeriod("today", { skipRefresh: true });
+      }
+    } else {
+      setPeriod(p.period, { skipRefresh: true });
+    }
+  } else {
+    restoreSavedPeriod({ skipRefresh: true });
+  }
+
+  renderFiltersSidebar();
+  renderActiveFiltersBar();
+  return true;
+}
+
+function getCurrentFilterProfile() {
+  const hasFilterCriteria = getActiveFiltersCount() > 0;
+  const hasCustomPeriod = state.currentPeriod && state.currentPeriod !== "month";
+  const hasActiveProfile = !!state.activeFilterProfile;
+
+  if (!hasFilterCriteria && !hasCustomPeriod && !hasActiveProfile) {
+    return null;
+  }
+
+  let periodVal = state.currentPeriod || "month";
+  if (state.currentPeriod === "range" && state.rangeStart && state.rangeEnd) {
+    periodVal = `custom:${state.rangeStart}:${state.rangeEnd}`;
+  } else if (state.currentPeriod === "day" && state.selectedDate) {
+    periodVal = `day:${state.selectedDate}`;
+  }
+
+  return {
+    name: state.activeFilterProfile || "",
+    types: state.selectedTypes === null ? ["__all__"] : (state.selectedTypes.size === 0 ? ["__none__"] : Array.from(state.selectedTypes)),
+    stats_types: state.selectedStatsTypes === null ? ["__all__"] : (state.selectedStatsTypes.size === 0 ? ["__none__"] : Array.from(state.selectedStatsTypes)),
+    statuses: state.selectedStatuses === null ? ["__all__"] : (state.selectedStatuses.size === 0 ? ["__none__"] : Array.from(state.selectedStatuses)),
+    stats_statuses: state.selectedStatsStatuses === null ? ["__all__"] : (state.selectedStatsStatuses.size === 0 ? ["__none__"] : Array.from(state.selectedStatsStatuses)),
+    cash_mode: state.filterCash || "all",
+    min_cash: state.filterMinCash !== null ? String(state.filterMinCash) : "",
+    max_cash: state.filterMaxCash !== null ? String(state.filterMaxCash) : "",
+    series: state.filterSeries || "all",
+    min_dur: state.filterMinDur !== null ? Number(state.filterMinDur) : 0,
+    max_dur: state.filterMaxDur !== null ? Number(state.filterMaxDur) : 0,
+    time_from: state.filterTimeFrom || "",
+    time_to: state.filterTimeTo || "",
+    only_uncounted: !!state.onlyUncounted,
+    search_query: state.searchQuery || "",
+    period: periodVal,
+  };
+}
+
+let persistFilterTimeout = null;
+
+function persistWebFilterState(immediate = false) {
+  if (!state.initialLoadDone) return;
+
+  const profile = getCurrentFilterProfile();
+  try {
+    if (profile) {
+      localStorage.setItem("mycal_last_filter", JSON.stringify(profile));
+    } else {
+      localStorage.removeItem("mycal_last_filter");
+    }
+  } catch (e) {
+    console.warn("Could not write to localStorage:", e);
+  }
+
+  if (persistFilterTimeout) {
+    clearTimeout(persistFilterTimeout);
+    persistFilterTimeout = null;
+  }
+
+  const sendToServer = async () => {
+    try {
+      if (profile) {
+        await apiFetch("/api/last-filter", {
+          method: "POST",
+          body: JSON.stringify({ last_filter: profile }),
+        });
+      } else {
+        await apiFetch("/api/last-filter", {
+          method: "DELETE",
+        });
+      }
+    } catch (e) {
+      console.warn("Could not persist filter to server:", e);
+    }
+  };
+
+  if (immediate) {
+    sendToServer();
+  } else {
+    persistFilterTimeout = setTimeout(sendToServer, 300);
+  }
+}
+
+function quickSetDurationFilter(min, max) {
+  state.filterMinDur = min > 0 ? min : null;
+  state.filterMaxDur = max > 0 ? max : null;
+  const minInp = document.getElementById("filterMinDurInput");
+  const maxInp = document.getElementById("filterMaxDurInput");
+  if (minInp) minInp.value = min > 0 ? min : "";
+  if (maxInp) maxInp.value = max > 0 ? max : "";
+  refreshData();
+}
+
+function onFilterRangeInput() {
+  const minCashInp = document.getElementById("filterMinCashInput");
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  const minDurInp = document.getElementById("filterMinDurInput");
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  const timeToInp = document.getElementById("filterTimeToInput");
+
+  state.filterMinCash = minCashInp && minCashInp.value.trim() !== "" ? parseFloat(minCashInp.value) : null;
+  state.filterMaxCash = maxCashInp && maxCashInp.value.trim() !== "" ? parseFloat(maxCashInp.value) : null;
+  state.filterMinDur = minDurInp && minDurInp.value.trim() !== "" ? parseInt(minDurInp.value, 10) : null;
+  state.filterMaxDur = maxDurInp && maxDurInp.value.trim() !== "" ? parseInt(maxDurInp.value, 10) : null;
+  state.filterTimeFrom = timeFromInp ? timeFromInp.value.trim() : "";
+  state.filterTimeTo = timeToInp ? timeToInp.value.trim() : "";
+
+  debounce(refreshData, 300)();
 }
 
 function onSearchInput(val) {
@@ -2537,6 +4192,84 @@ function openBatchStatusPicker(e) {
   popup.focus();
 }
 
+function openBatchColorPicker(e) {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const count = state.selectedBatchIds.size;
+  if (count === 0 && state.focusedId) {
+    state.selectedBatchIds.add(state.focusedId);
+  }
+  if (state.selectedBatchIds.size === 0) return;
+
+  const sub = document.getElementById("batchColorCountSub");
+  if (sub) sub.textContent = `Будет изменено записей: ${state.selectedBatchIds.size}`;
+
+  // Determine common current color across selected sessions to highlight active swatch
+  const selectedIds = Array.from(state.selectedBatchIds);
+  const selectedSessions = state.sessions.filter(s => selectedIds.includes(s.id));
+  let activeColor = null;
+  if (selectedSessions.length > 0) {
+    const firstColor = (selectedSessions[0].color || "").toLowerCase();
+    if (selectedSessions.every(s => (s.color || "").toLowerCase() === firstColor)) {
+      activeColor = firstColor;
+    }
+  }
+  const presetColors = ["", "#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899", "#64748b"];
+  document.querySelectorAll("#batchColorSwatches .color-swatch-btn").forEach(btn => {
+    if (activeColor === null) {
+      btn.classList.remove("active");
+    } else if (btn.tagName.toLowerCase() === "label") {
+      btn.classList.toggle("active", Boolean(activeColor && !presetColors.includes(activeColor)));
+    } else {
+      btn.classList.toggle("active", (btn.getAttribute("data-color") || "").toLowerCase() === activeColor);
+    }
+  });
+  const customInp = document.getElementById("batchCustomColorInput");
+  if (customInp && activeColor && activeColor.startsWith("#") && activeColor.length === 7) {
+    customInp.value = activeColor;
+  }
+
+  openModal("modalBatchColor");
+}
+
+async function applyBatchColor(color) {
+  const ids = Array.from(state.selectedBatchIds);
+  if (ids.length === 0) return;
+  try {
+    await apiFetch("/api/sessions/batch", {
+      method: "PATCH",
+      body: JSON.stringify({ ids, field: "color", value: color }),
+    });
+    closeModal("modalBatchColor");
+    state.selectedBatchIds.clear();
+    await refreshData();
+  } catch (err) {
+    alert("Не удалось обновить цвет записей: " + err.message);
+  }
+}
+
+async function toggleBatchStatsAccounting() {
+  const ids = Array.from(state.selectedBatchIds);
+  if (ids.length === 0) return;
+
+  const selectedSessions = state.sessions.filter(s => ids.includes(s.id));
+  const anyAccounted = selectedSessions.some(s => !s.no_stats);
+  const targetNoStats = anyAccounted;
+
+  try {
+    await apiFetch("/api/sessions/batch", {
+      method: "PATCH",
+      body: JSON.stringify({ ids, field: "no_stats", value: targetNoStats }),
+    });
+    state.selectedBatchIds.clear();
+    await refreshData();
+  } catch (err) {
+    alert("Не удалось обновить учёт записей: " + err.message);
+  }
+}
+
 function openBatchEditFieldModal() {
   if (state.selectedBatchIds.size === 0) return;
   const count = state.selectedBatchIds.size;
@@ -2614,6 +4347,21 @@ function onBatchFieldSelectChange(field) {
         <textarea id="batchFieldValue" class="form-textarea" rows="3" placeholder="Текст комментария"></textarea>
       `;
       break;
+    case "no_stats":
+      container.innerHTML = `
+        <label for="batchFieldValue" class="form-label">Учёт в статистике:</label>
+        <select id="batchFieldValue" class="form-select">
+          <option value="false">Да (учитывать в статистике)</option>
+          <option value="true">Нет (исключить из статистики)</option>
+        </select>
+      `;
+      break;
+    case "color":
+      container.innerHTML = `
+        <label for="batchFieldValue" class="form-label">Цвет подсветки (HEX):</label>
+        <input type="text" id="batchFieldValue" class="form-input" placeholder="#06b6d4 или пусто для сброса">
+      `;
+      break;
   }
   const input = document.getElementById("batchFieldValue");
   if (input) input.focus();
@@ -2632,6 +4380,8 @@ async function handleBatchEditSubmit(e) {
     value = parseCash(value);
   } else if (field === "duration") {
     value = parseInt(value, 10) || 0;
+  } else if (field === "no_stats") {
+    value = (value === "true");
   }
 
   try {
@@ -2774,6 +4524,18 @@ function updateModalFieldVisibility() {
   if (notesGrp) notesGrp.style.display = showNotes ? "" : "none";
 }
 
+function selectFormColor(color) {
+  const hiddenInp = document.getElementById("formSessionColor");
+  if (hiddenInp) hiddenInp.value = color || "";
+  document.querySelectorAll("#formColorSwatches .color-swatch-btn").forEach(btn => {
+    if (btn.tagName.toLowerCase() === "label") {
+      btn.classList.toggle("active", !btn.getAttribute("data-color") && color && !["", "#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899", "#64748b"].includes(color));
+    } else {
+      btn.classList.toggle("active", (btn.getAttribute("data-color") || "") === (color || ""));
+    }
+  });
+}
+
 function openAddModal() {
   document.getElementById("modalSessionTitle").textContent = "Новая запись";
   document.getElementById("formSessionId").value = "";
@@ -2791,8 +4553,15 @@ function openAddModal() {
   updateStatusSelect("Активно");
   document.getElementById("formNotes").value = "";
 
+  const countStatsCb = document.getElementById("formCountInStats");
+  if (countStatsCb) countStatsCb.checked = true;
+  selectFormColor("");
+
   document.getElementById("repeatSection").style.display = "block";
   document.getElementById("formRepeat").value = "none";
+  const rDays = document.getElementById("repeatDaysGroup");
+  if (rDays) rDays.style.display = "none";
+  setRepeatDaysPreset("clear");
   document.getElementById("repeatUntilGroup").style.display = "none";
   document.getElementById("seriesEditSection").style.display = "none";
 
@@ -2815,6 +4584,10 @@ function editFocusedSession() {
   document.getElementById("formCash").value = s.cash !== undefined ? s.cash : 0.0;
   updateStatusSelect(s.status !== undefined && s.status !== null ? s.status : "");
   document.getElementById("formNotes").value = s.notes || "";
+
+  const countStatsCb = document.getElementById("formCountInStats");
+  if (countStatsCb) countStatsCb.checked = !s.no_stats;
+  selectFormColor(s.color || "");
 
   document.getElementById("repeatSection").style.display = "none"; // cannot change repeat rule in edit
   const isSeries = !!s.series_id;
@@ -2926,18 +4699,87 @@ async function editFocusedField(field) {
 }
 
 function onRepeatSelectChange(mode) {
+  const daysGroup = document.getElementById("repeatDaysGroup");
   const untilGroup = document.getElementById("repeatUntilGroup");
   const untilInput = document.getElementById("formRepeatUntil");
+  const dateInput = document.getElementById("formDate");
+
   if (mode === "none") {
-    untilGroup.style.display = "none";
+    if (daysGroup) daysGroup.style.display = "none";
+    if (untilGroup) untilGroup.style.display = "none";
+    setRepeatDaysPreset("clear");
   } else {
-    untilGroup.style.display = "block";
+    if (daysGroup) daysGroup.style.display = "block";
+    if (untilGroup) untilGroup.style.display = "block";
+
+    // Auto-highlight weekday of selected date if no weekdays chosen yet
+    const activeDays = document.querySelectorAll("#repeatDaysBar .repeat-day-pill.active");
+    if (activeDays.length === 0 && dateInput && dateInput.value) {
+      const parts = dateInput.value.split("-").map(Number);
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      let dayIso = dt.getDay(); // 0=Sun, 1=Mon...
+      if (dayIso === 0) dayIso = 7;
+      toggleRepeatDay(dayIso, true);
+    }
+
     if (!untilInput.value) {
-      const d = new Date();
-      d.setMonth(d.getMonth() + 1);
-      untilInput.value = d.toISOString().slice(0, 10);
+      setRepeatUntilPreset("1m");
     }
   }
+}
+
+function toggleRepeatDay(dayNum, forceState) {
+  const pill = document.querySelector(`#repeatDaysBar .repeat-day-pill[data-day="${dayNum}"]`);
+  if (!pill) return;
+  if (forceState !== undefined) {
+    pill.classList.toggle("active", !!forceState);
+  } else {
+    pill.classList.toggle("active");
+  }
+}
+
+function setRepeatDaysPreset(preset) {
+  const pills = document.querySelectorAll("#repeatDaysBar .repeat-day-pill");
+  pills.forEach(p => {
+    const d = parseInt(p.dataset.day, 10);
+    if (preset === "workdays") {
+      p.classList.toggle("active", d >= 1 && d <= 5);
+    } else if (preset === "weekends") {
+      p.classList.toggle("active", d === 6 || d === 7);
+    } else if (preset === "all") {
+      p.classList.add("active");
+    } else if (preset === "clear") {
+      p.classList.remove("active");
+    }
+  });
+}
+
+function setRepeatUntilPreset(preset) {
+  const untilInput = document.getElementById("formRepeatUntil");
+  const dateInput = document.getElementById("formDate");
+  let baseDate = new Date();
+  if (dateInput && dateInput.value) {
+    const parts = dateInput.value.split("-").map(Number);
+    baseDate = new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+
+  let target = new Date(baseDate);
+  if (preset === "year_end") {
+    target = new Date(baseDate.getFullYear(), 11, 31);
+  } else if (preset === "1m") {
+    target.setMonth(target.getMonth() + 1);
+  } else if (preset === "3m") {
+    target.setMonth(target.getMonth() + 3);
+  } else if (preset === "6m") {
+    target.setMonth(target.getMonth() + 6);
+  } else if (preset === "1y") {
+    target.setFullYear(target.getFullYear() + 1);
+  }
+
+  const y = target.getFullYear();
+  const m = String(target.getMonth() + 1).padStart(2, "0");
+  const d = String(target.getDate()).padStart(2, "0");
+  if (untilInput) untilInput.value = `${y}-${m}-${d}`;
 }
 
 async function handleSessionFormSubmit(e) {
@@ -2949,7 +4791,22 @@ async function handleSessionFormSubmit(e) {
   const eff = getEffectiveConfig();
 
   const date = isFieldVisible("date") ? document.getElementById("formDate").value : (isEdit ? undefined : toISODate(new Date()));
-  const time = isFieldVisible("time") ? document.getElementById("formTime").value : (isEdit ? undefined : "");
+  
+  let time = "";
+  if (isFieldVisible("time")) {
+    const rawTime = (document.getElementById("formTime").value || "").trim();
+    const parsed = parseTimeString(rawTime);
+    if (!parsed && rawTime !== "") {
+      alert("Не удалось распознать время: «" + rawTime + "». Введите например 14:30, 14 30 или 930.");
+      const fTime = document.getElementById("formTime");
+      if (fTime) fTime.focus();
+      return;
+    }
+    time = parsed || (isEdit ? undefined : "10:00");
+  } else {
+    time = isEdit ? undefined : "";
+  }
+
   const rawName = document.getElementById("formName").value;
   const type = isFieldVisible("type") ? document.getElementById("formType").value : (isEdit ? undefined : (eff.default_type || ""));
   let duration = isFieldVisible("duration") ? parseInt(document.getElementById("formDuration").value, 10) : (isEdit ? undefined : ((eff.default_duration !== undefined && eff.default_duration !== null) ? eff.default_duration : 0));
@@ -2971,15 +4828,21 @@ async function handleSessionFormSubmit(e) {
     }
   }
 
+  const countStatsCb = document.getElementById("formCountInStats");
+  const no_stats = countStatsCb ? !countStatsCb.checked : false;
+  const color = document.getElementById("formSessionColor")?.value || "";
+
   try {
     if (!isEdit) {
       // Create new session(s) in a single atomic batch request
       const repeat = document.getElementById("formRepeat").value;
       const repeat_until = document.getElementById("formRepeatUntil").value;
+      const repeat_days = Array.from(document.querySelectorAll("#repeatDaysBar .repeat-day-pill.active"))
+        .map(b => parseInt(b.dataset.day, 10));
 
       const res = await apiFetch("/api/sessions", {
         method: "POST",
-        body: JSON.stringify({ date, time, name: names.join("; "), type, duration, cash, status, notes, repeat, repeat_until }),
+        body: JSON.stringify({ date, time, name: names.join("; "), type, duration, cash, status, notes, repeat, repeat_until, repeat_days, no_stats, color }),
       });
       const lastId = res && res.first_id ? res.first_id : null;
       closeModal("modalSession");
@@ -3001,6 +4864,8 @@ async function handleSessionFormSubmit(e) {
           cash,
           status,
           notes,
+          no_stats,
+          color,
           series_scope: editMode,
           update_series: editMode === "all" || editMode === "series",
         }),
@@ -3087,26 +4952,308 @@ async function duplicateFocusedSession() {
   }
 }
 
-// ----------------- TYPE MODAL -----------------
+// ----------------- MULTI-CRITERIA FILTER MODAL -----------------
 
-function openTypeModal() {
-  const list = document.getElementById("modalTypeList");
-  let html = "";
-  for (const t of state.types) {
-    const isChecked = state.selectedTypes.size === 0 || state.selectedTypes.has(t);
-    const count = state.sessions.filter(s => s.type === t).length;
-    html += `
-      <div class="type-filter-row ${isChecked ? 'active' : ''}" onclick="this.classList.toggle('active')">
-        <div class="type-label-left">
-          <span class="cb-icon">[✓]</span>
-          <span>${escapeHtml(t)}</span>
-        </div>
-        <span class="type-count-badge">${count} зап.</span>
+function openFilterModal() {
+  // 1. Populate Types list in modal
+  const typeList = document.getElementById("modalTypeList");
+  if (typeList) {
+    const allTypes = getAllAvailableTypes();
+    const anyShown = state.selectedTypes === null || (state.selectedTypes.size > 0);
+    const anyCounted = state.selectedStatsTypes === null || (state.selectedStatsTypes.size > 0);
+    let html = `
+      <div class="filter-row-col-headers" style="padding-bottom: 6px;">
+        <span class="cb-icons-group">
+          <span class="cb-icon header-cb ${anyShown ? '' : 'unchecked'}" 
+                id="modalHeaderTypeShow"
+                onclick="toggleAllModalTypesShow()" 
+                title="Включить/выключить показ всех типов">${anyShown ? '[✓]' : '[ ]'}</span>
+          <span class="cb-stats-icon header-cb ${anyCounted ? 'active' : 'unchecked'}" 
+                id="modalHeaderTypeStats"
+                onclick="toggleAllModalTypesStats()" 
+                title="Включить/выключить учёт всех типов в статистике">${anyCounted ? '[#]' : '[ ]'}</span>
+        </span>
+        <span style="flex:1; padding-left: 2px;">Тип</span>
       </div>
     `;
+    for (const t of allTypes) {
+      const isChecked = isTypeSelected(t);
+      const isCounted = isTypeCounted(t);
+      let count = 0;
+      if (t === "(без типа)") {
+        count = state.sessions.filter(s => !s.type || s.type.trim() === "").length;
+      } else {
+        count = state.sessions.filter(s => s.type && s.type.toLowerCase() === t.toLowerCase()).length;
+      }
+      html += `
+        <div class="type-filter-row ${isChecked ? '' : 'dimmed'}" data-name="${escapeHtml(t)}" onclick="toggleModalRow(this)">
+          <span class="cb-icons-group">
+            <span class="cb-icon ${isChecked ? '' : 'unchecked'}" 
+                  onclick="event.stopPropagation(); toggleModalRowShown(this.closest('.type-filter-row'))" 
+                  title="${isChecked ? 'Скрыть из ленты (клик)' : 'Показывать в ленте (клик)'}">${isChecked ? '[✓]' : '[ ]'}</span>
+            <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
+                  onclick="event.stopPropagation(); toggleModalRowCounted(this.closest('.type-filter-row'))" 
+                  title="${isCounted ? 'Исключить из статистики (клик)' : 'Учитывать в статистике (клик)'}">${isCounted ? '[#]' : '[ ]'}</span>
+          </span>
+          <span class="type-name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:2px;" 
+                title="${escapeHtml(t)}">${escapeHtml(t)}</span>
+          <span class="type-count-badge">${count} зап.</span>
+        </div>
+      `;
+    }
+    typeList.innerHTML = html;
   }
-  list.innerHTML = html;
-  openModal("modalTypes");
+
+  // 2. Populate Statuses list in modal
+  const statusList = document.getElementById("modalStatusList");
+  if (statusList) {
+    const allStatuses = getAllAvailableStatuses();
+    const anyShown = state.selectedStatuses === null || (state.selectedStatuses.size > 0);
+    const anyCounted = state.selectedStatsStatuses === null || (state.selectedStatsStatuses.size > 0);
+    let html = `
+      <div class="filter-row-col-headers" style="padding-bottom: 6px;">
+        <span class="cb-icons-group">
+          <span class="cb-icon header-cb ${anyShown ? '' : 'unchecked'}" 
+                id="modalHeaderStatusShow"
+                onclick="toggleAllModalStatusesShow()" 
+                title="Включить/выключить показ всех статусов">${anyShown ? '[✓]' : '[ ]'}</span>
+          <span class="cb-stats-icon header-cb ${anyCounted ? 'active' : 'unchecked'}" 
+                id="modalHeaderStatusStats"
+                onclick="toggleAllModalStatusesStats()" 
+                title="Включить/выключить учёт всех статусов в статистике">${anyCounted ? '[#]' : '[ ]'}</span>
+        </span>
+        <span style="flex:1; padding-left: 2px;">Статус</span>
+      </div>
+    `;
+    for (const st of allStatuses) {
+      const isChecked = isStatusSelected(st);
+      const isCounted = isStatusCounted(st);
+      const customColor = (state.statusColors && state.statusColors[st]) || '';
+      let count = 0;
+      if (st === "(без статуса)") {
+        count = state.sessions.filter(s => !s.status || s.status.trim() === "").length;
+      } else {
+        count = state.sessions.filter(s => s.status && s.status.toLowerCase() === st.toLowerCase()).length;
+      }
+
+      const dotHtml = customColor ? `<span style="width:7px; height:7px; border-radius:50%; background:${customColor}; display:inline-block; margin-right:4px; flex-shrink:0;"></span>` : '';
+
+      html += `
+        <div class="type-filter-row ${isChecked ? '' : 'dimmed'}" data-name="${escapeHtml(st)}" onclick="toggleModalRow(this)">
+          <span class="cb-icons-group">
+            <span class="cb-icon ${isChecked ? '' : 'unchecked'}" 
+                  onclick="event.stopPropagation(); toggleModalRowShown(this.closest('.type-filter-row'))" 
+                  title="${isChecked ? 'Скрыть из ленты (клик)' : 'Показывать в ленте (клик)'}">${isChecked ? '[✓]' : '[ ]'}</span>
+            <span class="cb-stats-icon ${isCounted ? 'active' : 'unchecked'}" 
+                  onclick="event.stopPropagation(); toggleModalRowCounted(this.closest('.type-filter-row'))" 
+                  title="${isCounted ? 'Исключить из статистики (клик)' : 'Учитывать в статистике (клик)'}">${isCounted ? '[#]' : '[ ]'}</span>
+          </span>
+          ${dotHtml}
+          <span class="type-name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:2px;" 
+                title="${escapeHtml(st)}">${escapeHtml(st)}</span>
+          <span class="type-count-badge">${count} зап.</span>
+        </div>
+      `;
+    }
+    statusList.innerHTML = html;
+  }
+
+  // 3. Sync inputs and pills
+  const minCashInp = document.getElementById("filterMinCashInput");
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  const minDurInp = document.getElementById("filterMinDurInput");
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  const timeToInp = document.getElementById("filterTimeToInput");
+
+  if (minCashInp) minCashInp.value = state.filterMinCash !== null ? state.filterMinCash : "";
+  if (maxCashInp) maxCashInp.value = state.filterMaxCash !== null ? state.filterMaxCash : "";
+  if (minDurInp) minDurInp.value = state.filterMinDur !== null ? state.filterMinDur : "";
+  if (maxDurInp) maxDurInp.value = state.filterMaxDur !== null ? state.filterMaxDur : "";
+  if (timeFromInp) timeFromInp.value = state.filterTimeFrom || "";
+  if (timeToInp) timeToInp.value = state.filterTimeTo || "";
+
+  document.querySelectorAll("#modalCashPills .filter-pill").forEach(btn => {
+    btn.classList.toggle("active", (state.filterCash || "all") === btn.getAttribute("data-cash"));
+  });
+  document.querySelectorAll("#modalSeriesPills .filter-pill").forEach(btn => {
+    btn.classList.toggle("active", (state.filterSeries || "all") === btn.getAttribute("data-series"));
+  });
+
+  updateFilterProfilesUI();
+  switchFilterModalTab("types");
+  openModal("modalFilter");
+}
+
+function openTypeModal() {
+  openFilterModal();
+}
+
+function switchFilterModalTab(tab) {
+  const tabs = ["types", "ranges", "advanced"];
+  tabs.forEach(t => {
+    const btn = document.getElementById("filterTabBtn" + t.charAt(0).toUpperCase() + t.slice(1));
+    const panel = document.getElementById("filterTabPanel" + t.charAt(0).toUpperCase() + t.slice(1));
+    if (btn) btn.classList.toggle("active", t === tab);
+    if (panel) panel.style.display = t === tab ? "block" : "none";
+  });
+}
+
+function toggleModalRow(row) {
+  if (!row) return;
+  const cb = row.querySelector(".cb-icon");
+  const cbStats = row.querySelector(".cb-stats-icon");
+  if (!cb || !cbStats) return;
+
+  const isShown = !cb.classList.contains("unchecked");
+  const isCounted = !cbStats.classList.contains("unchecked");
+
+  if (isShown || isCounted) {
+    row._prevState = { shown: isShown, counted: isCounted };
+    cb.classList.add("unchecked");
+    cb.textContent = "[ ]";
+    cb.title = "Показывать в ленте (клик)";
+    cbStats.classList.remove("active");
+    cbStats.classList.add("unchecked");
+    cbStats.textContent = "[ ]";
+    cbStats.title = "Учитывать в статистике (клик)";
+    row.classList.add("dimmed");
+  } else {
+    const prev = row._prevState || { shown: true, counted: true };
+    if (prev.shown) {
+      cb.classList.remove("unchecked");
+      cb.textContent = "[✓]";
+      cb.title = "Скрыть из ленты (клик)";
+      row.classList.remove("dimmed");
+    } else {
+      cb.classList.add("unchecked");
+      cb.textContent = "[ ]";
+      cb.title = "Показывать в ленте (клик)";
+    }
+    if (prev.counted) {
+      cbStats.classList.add("active");
+      cbStats.classList.remove("unchecked");
+      cbStats.textContent = "[#]";
+      cbStats.title = "Исключить из статистики (клик)";
+    } else {
+      cbStats.classList.remove("active");
+      cbStats.classList.add("unchecked");
+      cbStats.textContent = "[ ]";
+      cbStats.title = "Учитывать в статистике (клик)";
+    }
+    if (!prev.shown && !prev.counted) {
+      row.classList.add("dimmed");
+    }
+  }
+  updateModalHeaderButtons();
+}
+
+function toggleModalRowShown(row) {
+  if (!row) return;
+  const cb = row.querySelector(".cb-icon");
+  if (!cb) return;
+  const willBeActive = cb.classList.contains("unchecked");
+  cb.classList.toggle("unchecked", !willBeActive);
+  cb.textContent = willBeActive ? "[✓]" : "[ ]";
+  cb.title = willBeActive ? "Скрыть из ленты (клик)" : "Показывать в ленте (клик)";
+  row.classList.toggle("dimmed", !willBeActive);
+  updateModalHeaderButtons();
+}
+
+function toggleModalRowCounted(row) {
+  if (!row) return;
+  const cbStats = row.querySelector(".cb-stats-icon");
+  if (!cbStats) return;
+  const willBeActive = cbStats.classList.contains("unchecked");
+  cbStats.classList.toggle("active", willBeActive);
+  cbStats.classList.toggle("unchecked", !willBeActive);
+  cbStats.textContent = willBeActive ? "[#]" : "[ ]";
+  cbStats.title = willBeActive ? "Исключить из статистики (клик)" : "Учитывать в статистике (клик)";
+  updateModalHeaderButtons();
+}
+
+function toggleAllModalTypesShow() {
+  const rows = document.querySelectorAll("#modalTypeList .type-filter-row");
+  const anyShown = Array.from(rows).some(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  checkAllModalTypes(!anyShown);
+  updateModalHeaderButtons();
+}
+
+function toggleAllModalTypesStats() {
+  const rows = document.querySelectorAll("#modalTypeList .type-filter-row");
+  const anyCounted = Array.from(rows).some(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  checkAllModalTypesCounted(!anyCounted);
+  updateModalHeaderButtons();
+}
+
+function toggleAllModalStatusesShow() {
+  const rows = document.querySelectorAll("#modalStatusList .type-filter-row");
+  const anyShown = Array.from(rows).some(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  checkAllModalStatuses(!anyShown);
+  updateModalHeaderButtons();
+}
+
+function toggleAllModalStatusesStats() {
+  const rows = document.querySelectorAll("#modalStatusList .type-filter-row");
+  const anyCounted = Array.from(rows).some(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  checkAllModalStatusesCounted(!anyCounted);
+  updateModalHeaderButtons();
+}
+
+function updateModalHeaderButtons() {
+  const typeRows = document.querySelectorAll("#modalTypeList .type-filter-row");
+  const anyTypeShown = Array.from(typeRows).some(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  const anyTypeCounted = Array.from(typeRows).some(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  const hTypeShow = document.getElementById("modalHeaderTypeShow");
+  if (hTypeShow) {
+    hTypeShow.classList.toggle("unchecked", !anyTypeShown);
+    hTypeShow.textContent = anyTypeShown ? "[✓]" : "[ ]";
+  }
+  const hTypeStats = document.getElementById("modalHeaderTypeStats");
+  if (hTypeStats) {
+    hTypeStats.classList.toggle("active", anyTypeCounted);
+    hTypeStats.classList.toggle("unchecked", !anyTypeCounted);
+    hTypeStats.textContent = anyTypeCounted ? "[#]" : "[ ]";
+  }
+
+  const statusRows = document.querySelectorAll("#modalStatusList .type-filter-row");
+  const anyStatusShown = Array.from(statusRows).some(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  const anyStatusCounted = Array.from(statusRows).some(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  const hStatusShow = document.getElementById("modalHeaderStatusShow");
+  if (hStatusShow) {
+    hStatusShow.classList.toggle("unchecked", !anyStatusShown);
+    hStatusShow.textContent = anyStatusShown ? "[✓]" : "[ ]";
+  }
+  const hStatusStats = document.getElementById("modalHeaderStatusStats");
+  if (hStatusStats) {
+    hStatusStats.classList.toggle("active", anyStatusCounted);
+    hStatusStats.classList.toggle("unchecked", !anyStatusCounted);
+    hStatusStats.textContent = anyStatusCounted ? "[#]" : "[ ]";
+  }
 }
 
 function filterModalTypeList(query) {
@@ -3117,20 +5264,148 @@ function filterModalTypeList(query) {
   });
 }
 
-function checkAllModalTypes(checkAll) {
-  document.querySelectorAll("#modalTypeList .type-filter-row").forEach(row => {
-    row.classList.toggle("active", checkAll);
+function filterModalStatusList(query) {
+  query = query.toLowerCase().trim();
+  document.querySelectorAll("#modalStatusList .type-filter-row").forEach(row => {
+    const txt = row.textContent.toLowerCase();
+    row.style.display = txt.includes(query) ? "flex" : "none";
   });
 }
 
-function applyModalTypes() {
-  state.selectedTypes.clear();
-  document.querySelectorAll("#modalTypeList .type-filter-row.active").forEach(row => {
-    const name = row.querySelector(".type-label-left span:last-child")?.textContent?.trim();
-    if (name) state.selectedTypes.add(name);
+function checkAllModalTypes(checkAll) {
+  document.querySelectorAll("#modalTypeList .type-filter-row").forEach(row => {
+    const cb = row.querySelector(".cb-icon");
+    if (cb) {
+      cb.textContent = checkAll ? "[✓]" : "[ ]";
+      cb.classList.toggle("unchecked", !checkAll);
+      row.classList.toggle("dimmed", !checkAll);
+    }
   });
-  closeModal("modalTypes");
-  renderTypesFilter();
+  updateModalHeaderButtons();
+}
+
+function checkAllModalStatuses(checkAll) {
+  document.querySelectorAll("#modalStatusList .type-filter-row").forEach(row => {
+    const cb = row.querySelector(".cb-icon");
+    if (cb) {
+      cb.textContent = checkAll ? "[✓]" : "[ ]";
+      cb.classList.toggle("unchecked", !checkAll);
+      row.classList.toggle("dimmed", !checkAll);
+    }
+  });
+  updateModalHeaderButtons();
+}
+
+function checkAllModalTypesCounted(checkAll) {
+  document.querySelectorAll("#modalTypeList .type-filter-row").forEach(row => {
+    const cbStats = row.querySelector(".cb-stats-icon");
+    if (cbStats) {
+      cbStats.textContent = checkAll ? "[#]" : "[ ]";
+      cbStats.classList.toggle("active", checkAll);
+      cbStats.classList.toggle("unchecked", !checkAll);
+    }
+  });
+  updateModalHeaderButtons();
+}
+
+function checkAllModalStatusesCounted(checkAll) {
+  document.querySelectorAll("#modalStatusList .type-filter-row").forEach(row => {
+    const cbStats = row.querySelector(".cb-stats-icon");
+    if (cbStats) {
+      cbStats.textContent = checkAll ? "[#]" : "[ ]";
+      cbStats.classList.toggle("active", checkAll);
+      cbStats.classList.toggle("unchecked", !checkAll);
+    }
+  });
+  updateModalHeaderButtons();
+}
+
+function applyModalFilters() {
+  // Apply Types Show / Count
+  const allTypeRows = document.querySelectorAll("#modalTypeList .type-filter-row");
+  const activeTypeRows = Array.from(allTypeRows).filter(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  if (activeTypeRows.length === allTypeRows.length) {
+    state.selectedTypes = null; // all active -> no filter constraint
+  } else if (activeTypeRows.length === 0) {
+    state.selectedTypes = new Set(); // none active
+  } else {
+    state.selectedTypes = new Set();
+    activeTypeRows.forEach(row => {
+      const name = row.getAttribute("data-name");
+      if (name) state.selectedTypes.add(name);
+    });
+  }
+
+  const countedTypeRows = Array.from(allTypeRows).filter(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  if (countedTypeRows.length === allTypeRows.length) {
+    state.selectedStatsTypes = null;
+  } else if (countedTypeRows.length === 0) {
+    state.selectedStatsTypes = new Set();
+  } else {
+    state.selectedStatsTypes = new Set();
+    countedTypeRows.forEach(row => {
+      const name = row.getAttribute("data-name");
+      if (name) state.selectedStatsTypes.add(name);
+    });
+  }
+
+  // Apply Statuses Show / Count
+  const allStatusRows = document.querySelectorAll("#modalStatusList .type-filter-row");
+  const activeStatusRows = Array.from(allStatusRows).filter(r => {
+    const cb = r.querySelector(".cb-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  if (activeStatusRows.length === allStatusRows.length) {
+    state.selectedStatuses = null;
+  } else if (activeStatusRows.length === 0) {
+    state.selectedStatuses = new Set();
+  } else {
+    state.selectedStatuses = new Set();
+    activeStatusRows.forEach(row => {
+      const name = row.getAttribute("data-name");
+      if (name) state.selectedStatuses.add(name);
+    });
+  }
+
+  const countedStatusRows = Array.from(allStatusRows).filter(r => {
+    const cb = r.querySelector(".cb-stats-icon");
+    return cb && !cb.classList.contains("unchecked");
+  });
+  if (countedStatusRows.length === allStatusRows.length) {
+    state.selectedStatsStatuses = null;
+  } else if (countedStatusRows.length === 0) {
+    state.selectedStatsStatuses = new Set();
+  } else {
+    state.selectedStatsStatuses = new Set();
+    countedStatusRows.forEach(row => {
+      const name = row.getAttribute("data-name");
+      if (name) state.selectedStatsStatuses.add(name);
+    });
+  }
+
+  // Apply inputs
+  const minCashInp = document.getElementById("filterMinCashInput");
+  const maxCashInp = document.getElementById("filterMaxCashInput");
+  const minDurInp = document.getElementById("filterMinDurInput");
+  const maxDurInp = document.getElementById("filterMaxDurInput");
+  const timeFromInp = document.getElementById("filterTimeFromInput");
+  const timeToInp = document.getElementById("filterTimeToInput");
+
+  state.filterMinCash = minCashInp && minCashInp.value.trim() !== "" ? parseFloat(minCashInp.value) : null;
+  state.filterMaxCash = maxCashInp && maxCashInp.value.trim() !== "" ? parseFloat(maxCashInp.value) : null;
+  state.filterMinDur = minDurInp && minDurInp.value.trim() !== "" ? parseInt(minDurInp.value, 10) : null;
+  state.filterMaxDur = maxDurInp && maxDurInp.value.trim() !== "" ? parseInt(maxDurInp.value, 10) : null;
+  state.filterTimeFrom = timeFromInp ? timeFromInp.value.trim() : "";
+  state.filterTimeTo = timeToInp ? timeToInp.value.trim() : "";
+
+  closeModal("modalFilter");
+  renderFiltersSidebar();
   refreshData();
 }
 
@@ -3609,6 +5884,14 @@ function initGlobalKeyboard() {
       return;
     }
 
+    if (e.key === "Escape") {
+      if (getActiveFiltersCount() > 0) {
+        e.preventDefault();
+        clearAllFilters();
+        return;
+      }
+    }
+
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z" || e.key === "я" || e.key === "Я")) {
       e.preventDefault();
       undoLastAction();
@@ -3674,8 +5957,10 @@ function initGlobalKeyboard() {
         break;
       case "t":
       case "т":
+      case "f":
+      case "а":
         e.preventDefault();
-        openTypeModal();
+        openFilterModal();
         break;
       case "/":
         e.preventDefault();

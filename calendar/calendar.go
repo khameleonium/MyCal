@@ -699,12 +699,15 @@ type Patch struct {
 	Notes    *string
 	Status   *string
 	Cash     *float64
+	NoStats  *bool
+	Color    *string
 }
 
 // Empty reports whether the patch would change nothing.
 func (p Patch) Empty() bool {
 	return p.Time == nil && p.Name == nil && p.Type == nil &&
-		p.Duration == nil && p.Notes == nil && p.Status == nil && p.Cash == nil
+		p.Duration == nil && p.Notes == nil && p.Status == nil && p.Cash == nil &&
+		p.NoStats == nil && p.Color == nil
 }
 
 func (p Patch) applyTo(x *models.Session) {
@@ -728,6 +731,12 @@ func (p Patch) applyTo(x *models.Session) {
 	}
 	if p.Cash != nil {
 		x.Cash = *p.Cash
+	}
+	if p.NoStats != nil {
+		x.NoStats = *p.NoStats
+	}
+	if p.Color != nil {
+		x.Color = *p.Color
 	}
 }
 

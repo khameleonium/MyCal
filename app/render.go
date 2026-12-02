@@ -64,7 +64,11 @@ func (a *App) printSessions(ordered []models.Session) {
 			fmt.Println(color.Magenta(parser.FormatDate(mustISO(lastDate))))
 		}
 		var b strings.Builder
-		b.WriteString(fmt.Sprintf("  %2d.", i+1))
+		colorBar := " "
+		if s.Color != "" {
+			colorBar = color.Hex(s.Color, "▌")
+		}
+		b.WriteString(fmt.Sprintf(" %s%2d.", colorBar, i+1))
 		if showTime {
 			t := s.Time
 			if s.IsRepeat() {
@@ -104,15 +108,21 @@ func (a *App) printSummary(sessions []models.Session) {
 	if showCash && st.TotalCash != 0 {
 		cashPart = " | Общий кэш: " + formatCashDetail(st.TotalCash)
 	}
+	uncPart := ""
+	if st.ExcludedCount > 0 {
+		uncPart = fmt.Sprintf(" | Не учтено в стат.: %s", color.Yellow(strconv.Itoa(st.ExcludedCount)))
+	}
 	if showDur {
-		fmt.Printf("\nОбщее время: %s | Всего записей: %s%s\n",
+		fmt.Printf("\nОбщее время: %s | Всего записей: %s%s%s\n",
 			color.Orange(fmt.Sprintf("%.1f ч", st.TotalHours)),
 			color.Green(strconv.Itoa(st.Count)),
-			cashPart)
+			cashPart,
+			uncPart)
 	} else {
-		fmt.Printf("\nВсего записей: %s%s\n",
+		fmt.Printf("\nВсего записей: %s%s%s\n",
 			color.Green(strconv.Itoa(st.Count)),
-			cashPart)
+			cashPart,
+			uncPart)
 	}
 }
 
@@ -206,6 +216,14 @@ func (a *App) showSessionDetail(s models.Session) {
 		}
 		fmt.Printf("  %s%s\n", detailLabel(fSpec.Label+":"), val)
 	}
+	statsLabel := color.Green("Да")
+	if s.NoStats {
+		statsLabel = color.Red("Исключена из статистики [⊘]")
+	}
+	fmt.Printf("  %s%s\n", detailLabel("Учёт в стат.:"), statsLabel)
+	if s.Color != "" {
+		fmt.Printf("  %s%s %s\n", detailLabel("Цвет:"), color.Hex(s.Color, "██"), s.Color)
+	}
 	fmt.Println(sep)
 }
 
@@ -243,9 +261,9 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 	for {
 		fmt.Println()
 		if a.cfg.ShowHints {
-			fmt.Println(color.Cyan("  → '1' подробности, 't' фильтр по типам, '\\1' правка, 'c1' дубль, 'm1' перенос, 'u' отменить, '/лук' поиск, 'all' все"))
+			fmt.Println(color.Cyan("  → '1' подробности, 'f' фильтр, 't' типы, '\\1' правка, 'c1' дубль, 'C1' цвет, 'd1' удал., 'm1' перенос, 'u' отменить, '/лук' поиск, 'all' все"))
 		}
-		a.printPrompt("Номер/ID — подробности  |  t — по типам  |  \\N — правка  |  cN — дубль  |  mN — перенос  |  u — отмена действия  |  Enter — назад > ")
+		a.printPrompt("Номер/ID — подробности  |  f — фильтр  |  t — по типам  |  \\N — правка  |  cN — дубль  |  CN — цвет  |  dN — удал.  |  mN — перенос  |  u — отмена  |  Enter — назад > ")
 		in, ok := a.readLine()
 		in = strings.TrimSpace(in)
 		if !ok || in == "" {
@@ -255,6 +273,25 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 		// Undo command: "u", "г", "undo"
 		if match(in, "u", "г", "undo") {
 			a.undoCLI()
+			continue
+		}
+
+		// Multi-criteria filter command: "f", "а", "фильтр", "filter"
+		if match(in, "f", "а", "фильтр", "filter") {
+			if a.filterMenuInteractive(ordered, label) {
+				a.displayList(ordered, label)
+			}
+			continue
+		}
+		if after, ok := trimPrefixWord(in, "f", "а", "фильтр", "filter"); ok {
+			crit := calendar.ParseFilterQuery(after)
+			matched := calendar.FilterSessions(ordered, crit)
+			if len(matched) == 0 {
+				fmt.Println(color.Yellow(warnMark + " Ничего не найдено по фильтру: " + after))
+			} else {
+				a.renderList(matched, label+" ["+crit.Summary()+"]")
+				a.displayList(ordered, label)
+			}
 			continue
 		}
 
@@ -304,30 +341,54 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 		trimmedIn := strings.TrimPrefix(in, "\\")
 		isClone := false
 		isMove := false
-		for _, cp := range []string{"c", "с"} {
-			if strings.HasPrefix(strings.ToLower(trimmedIn), cp) && len(trimmedIn) > len(cp) {
-				rest := strings.TrimSpace(trimmedIn[len(cp):])
+		isColor := false
+		isDelete := false
+		for _, colP := range []string{"color", "цвет", "col", "C", "С"} {
+			matchedPrefix := false
+			if colP == "C" || colP == "С" {
+				matchedPrefix = strings.HasPrefix(trimmedIn, colP)
+			} else {
+				matchedPrefix = strings.HasPrefix(strings.ToLower(trimmedIn), colP)
+			}
+			if matchedPrefix && len(trimmedIn) > len(colP) {
+				rest := strings.TrimSpace(trimmedIn[len(colP):])
 				if _, err := strconv.Atoi(rest); err == nil || len(rest) >= 14 {
 					trimmedIn = rest
-					isClone = true
+					isColor = true
 					break
 				}
 			}
 		}
-		if !isClone {
-			for _, mp := range []string{"m", "ь"} {
-				if strings.HasPrefix(strings.ToLower(trimmedIn), mp) && len(trimmedIn) > len(mp) {
-					rest := strings.TrimSpace(trimmedIn[len(mp):])
-					if _, err := strconv.Atoi(rest); err == nil || len(rest) >= 14 {
-						trimmedIn = rest
-						isMove = true
-						break
+		if !isColor {
+			actionPrefixes := []struct {
+				prefixes []string
+				flag     *bool
+			}{
+				{[]string{"c", "с"}, &isClone},
+				{[]string{"m", "ь"}, &isMove},
+				{[]string{"del", "d", "в"}, &isDelete},
+			}
+			lowerTrimmed := strings.ToLower(trimmedIn)
+			for _, ap := range actionPrefixes {
+				matched := false
+				for _, p := range ap.prefixes {
+					if strings.HasPrefix(lowerTrimmed, p) && len(trimmedIn) > len(p) {
+						rest := strings.TrimSpace(trimmedIn[len(p):])
+						if _, err := strconv.Atoi(rest); err == nil || len(rest) >= 14 {
+							trimmedIn = rest
+							*ap.flag = true
+							matched = true
+							break
+						}
 					}
+				}
+				if matched {
+					break
 				}
 			}
 		}
 
-		target, edit := trimmedIn, strings.HasPrefix(in, "\\") && !isClone && !isMove
+		target, edit := trimmedIn, strings.HasPrefix(in, "\\") && !isClone && !isMove && !isColor && !isDelete
 		id := target
 		if idx, err := strconv.Atoi(target); err == nil && idx >= 1 && idx <= len(ordered) {
 			id = ordered[idx-1].ID
@@ -340,10 +401,14 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 			continue
 		}
 		switch {
+		case isColor:
+			a.setColorCLI(s.ID, "")
 		case isClone:
 			a.duplicateSessionCLI(s)
 		case isMove:
 			a.moveSessionCLI(s)
+		case isDelete:
+			a.deleteByID(s.ID)
 		case edit:
 			a.editSession(s.ID)
 		default:
@@ -356,20 +421,23 @@ func (a *App) detailLoop(ordered []models.Session, currentLabel ...string) {
 // calendar) and shows the matches with statistics.
 // Returns true if a filtered sub-view was shown and exited, requiring re-display of the parent list.
 func (a *App) filterAndShow(sessions []models.Session, currentLabel, query string) bool {
+	query = strings.TrimSpace(query)
 	if query == "" {
 		return false
 	}
-	var matched []models.Session
-	for _, s := range sessions {
-		if calendar.Matches(s, query) {
-			matched = append(matched, s)
-		}
-	}
+	crit := calendar.ParseFilterQuery(query)
+	matched := calendar.FilterSessions(sessions, crit)
 	if len(matched) == 0 {
 		fmt.Println(color.Yellow(warnMark + " Ничего не найдено по запросу: " + query))
 		return false
 	}
-	a.renderList(matched, currentLabel+" [Поиск: "+query+"]")
+	subLabel := currentLabel
+	if crit.ActiveCount() > 0 {
+		subLabel += " [" + crit.Summary() + "]"
+	} else {
+		subLabel += " [Поиск: " + query + "]"
+	}
+	a.renderList(matched, subLabel)
 	return true
 }
 

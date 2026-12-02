@@ -7,32 +7,33 @@ import (
 	"strings"
 	"unicode"
 
+	"mycalendar/calendar"
 	"mycalendar/color"
 	"mycalendar/models"
 )
 
-// pickTypesMulti prompts the user to select one or more types from allTypes using
+// pickItemsMulti prompts the user to select one or more items from allItems using
 // an interactive toggle list with checkboxes and an in-place substring filter.
-func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
-	if len(allTypes) == 0 {
-		fmt.Println(color.Yellow(warnMark + " Нет доступных типов записей."))
-		custom := a.dialog("Введите название типа для фильтрации (0 — отмена):", "")
+func (a *App) pickItemsMulti(allItems []string, title string, itemKindName string) ([]string, bool) {
+	if len(allItems) == 0 {
+		fmt.Println(color.Yellow(warnMark + " Нет доступных " + itemKindName + "."))
+		custom := a.dialog("Введите название для фильтрации (0 — отмена):", "")
 		if isCancel(custom) || a.stdinClosed || custom == "" {
 			return nil, false
 		}
 		return []string{custom}, true
 	}
 
-	selected := make(map[string]bool, len(allTypes))
+	selected := make(map[string]bool, len(allItems))
 	filterText := ""
 
 	for {
-		// Compute visible types based on filterText
+		// Compute visible items based on filterText
 		q := strings.ToLower(strings.TrimSpace(filterText))
 		var visible []string
-		for _, t := range allTypes {
-			if q == "" || strings.Contains(strings.ToLower(t), q) {
-				visible = append(visible, t)
+		for _, it := range allItems {
+			if q == "" || strings.Contains(strings.ToLower(it), q) {
+				visible = append(visible, it)
 			}
 		}
 
@@ -40,34 +41,34 @@ func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
 		fmt.Println(color.Yellow(hdrSep + " " + title + " " + hdrSep))
 
 		if len(visible) == 0 {
-			fmt.Println(color.Yellow("  (нет типов, содержащих: \"" + filterText + "\")"))
+			fmt.Println(color.Yellow("  (нет совпадений по запросу: \"" + filterText + "\")"))
 		} else {
-			for i, t := range visible {
+			for i, it := range visible {
 				box := color.Yellow("[ ]")
-				if selected[t] {
+				if selected[it] {
 					box = color.Green("[✓]")
 				}
-				fmt.Printf("  %s %2d. %s\n", box, i+1, t)
+				fmt.Printf("  %s %2d. %s\n", box, i+1, it)
 			}
 		}
 		fmt.Println("  " + strings.Repeat("─", 44))
 
 		selCount := 0
-		for _, t := range allTypes {
-			if selected[t] {
+		for _, it := range allItems {
+			if selected[it] {
 				selCount++
 			}
 		}
 
 		if filterText != "" {
 			fmt.Println(color.Cyan(fmt.Sprintf("  Поиск: \"%s\" (найдено %d из %d, выбрано: %d)  ['*' — сбросить поиск]",
-				filterText, len(visible), len(allTypes), selCount)))
+				filterText, len(visible), len(allItems), selCount)))
 		} else {
-			fmt.Printf("  Выбрано типов: %d из %d\n", selCount, len(allTypes))
+			fmt.Printf("  Выбрано %s: %d из %d\n", itemKindName, selCount, len(allItems))
 		}
 
 		if a.cfg.ShowHints {
-			fmt.Println(color.Cyan("  → '1', '1, 3' переключить галочки; 'стрельб' поиск типа; '+' все; '-' снять; Enter готово"))
+			fmt.Println(color.Cyan("  → '1', '1, 3' переключить галочки; поиск по тексту; '+' все; '-' снять; Enter готово"))
 		}
 		a.printPrompt("Номер(а) — переключить [✓]  |  текст — поиск  |  '+' — все  |  Enter — готово (0 — отмена) > ")
 
@@ -80,13 +81,13 @@ func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
 		// Done / confirm
 		if in == "" || match(in, "ok", "done", "готово", "v", "д") {
 			if selCount == 0 {
-				fmt.Println(color.Yellow(warnMark + " Ни один тип не выбран. Отметьте номера, '+' для выбора всех, или 0 для отмены."))
+				fmt.Println(color.Yellow(warnMark + " Ни один вариант не выбран. Отметьте номера, '+' для выбора всех, или 0 для отмены."))
 				continue
 			}
 			var res []string
-			for _, t := range allTypes {
-				if selected[t] {
-					res = append(res, t)
+			for _, it := range allItems {
+				if selected[it] {
+					res = append(res, it)
 				}
 			}
 			return res, true
@@ -94,14 +95,14 @@ func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
 
 		// Quick bulk actions
 		if match(in, "+", "all", "все") {
-			for _, t := range visible {
-				selected[t] = true
+			for _, it := range visible {
+				selected[it] = true
 			}
 			continue
 		}
 		if match(in, "-", "none", "нет", "снять") {
-			for _, t := range visible {
-				selected[t] = false
+			for _, it := range visible {
+				selected[it] = false
 			}
 			continue
 		}
@@ -129,8 +130,8 @@ func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
 				continue
 			}
 			for _, idx := range indices {
-				t := visible[idx-1]
-				selected[t] = !selected[t]
+				it := visible[idx-1]
+				selected[it] = !selected[it]
 			}
 			continue
 		}
@@ -138,6 +139,18 @@ func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
 		// Otherwise, input contains text/letters: treat as search filter!
 		filterText = in
 	}
+}
+
+// pickTypesMulti prompts the user to select one or more types from allTypes using
+// an interactive toggle list with checkboxes and an in-place substring filter.
+func (a *App) pickTypesMulti(allTypes []string, title string) ([]string, bool) {
+	return a.pickItemsMulti(allTypes, title, "типов")
+}
+
+// pickStatusesMulti prompts the user to select one or more statuses from allStatuses using
+// an interactive toggle list with checkboxes and an in-place substring filter.
+func (a *App) pickStatusesMulti(allStatuses []string, title string) ([]string, bool) {
+	return a.pickItemsMulti(allStatuses, title, "статусов")
 }
 
 // parseTypeIndices parses toggle strings such as "1", "1, 2", "1 3", "1-3", "1 – 3".
@@ -252,41 +265,42 @@ func filterSessionsByTypes(sessions []models.Session, types []string) []models.S
 	return out
 }
 
-// calendarTypes returns all unique types available in the calendar and default types,
+// calendarTypes returns all unique types available in the calendar, defaults, and custom types,
 // sorted alphabetically. If includeEmpty is true and there are sessions with an empty type,
 // "(без типа)" is appended to the list.
 func (a *App) calendarTypes(includeEmpty bool) []string {
-	seen := map[string]bool{}
-	var out []string
-	hasEmpty := false
-
-	for _, s := range a.svc.All() {
-		t := strings.TrimSpace(s.Type)
-		if t == "" {
-			hasEmpty = true
-			continue
+	out := a.svc.AvailableTypes(a.cfg.CustomTypes, a.cfg.ExcludedTypes)
+	if includeEmpty {
+		hasEmpty := false
+		for _, s := range a.svc.All() {
+			if strings.TrimSpace(s.Type) == "" {
+				hasEmpty = true
+				break
+			}
 		}
-		if !seen[strings.ToLower(t)] {
-			seen[strings.ToLower(t)] = true
-			out = append(out, t)
+		if hasEmpty {
+			out = append(out, calendar.EmptyTypeLabel)
 		}
 	}
+	return out
+}
 
-	defaults := a.svc.Types(a.cfg.DefaultType)
-	for _, dt := range defaults {
-		dt = strings.TrimSpace(dt)
-		if dt != "" && !seen[strings.ToLower(dt)] {
-			seen[strings.ToLower(dt)] = true
-			out = append(out, dt)
+// calendarStatuses returns all unique statuses available in the calendar, defaults, and custom statuses,
+// sorted alphabetically. If includeEmpty is true and there are sessions with an empty status,
+// "(без статуса)" is appended to the list.
+func (a *App) calendarStatuses(includeEmpty bool) []string {
+	out := a.svc.AvailableStatuses(a.cfg.CustomStatuses, a.cfg.ExcludedStatuses)
+	if includeEmpty {
+		hasEmpty := false
+		for _, s := range a.svc.All() {
+			if strings.TrimSpace(s.Status) == "" {
+				hasEmpty = true
+				break
+			}
 		}
-	}
-
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i]) < strings.ToLower(out[j])
-	})
-
-	if includeEmpty && hasEmpty {
-		out = append(out, "(без типа)")
+		if hasEmpty {
+			out = append(out, calendar.EmptyStatusAltLabel)
+		}
 	}
 	return out
 }
@@ -314,7 +328,35 @@ func (a *App) existingTypes(sessions []models.Session) []string {
 	})
 
 	if hasEmpty {
-		out = append(out, "(без типа)")
+		out = append(out, calendar.EmptyTypeLabel)
+	}
+	return out
+}
+
+// existingStatuses returns only the statuses that are actually used in the given sessions.
+func (a *App) existingStatuses(sessions []models.Session) []string {
+	seen := map[string]bool{}
+	var out []string
+	hasEmpty := false
+
+	for _, s := range sessions {
+		st := strings.TrimSpace(s.Status)
+		if st == "" {
+			hasEmpty = true
+			continue
+		}
+		if !seen[strings.ToLower(st)] {
+			seen[strings.ToLower(st)] = true
+			out = append(out, st)
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+
+	if hasEmpty {
+		out = append(out, calendar.EmptyStatusAltLabel)
 	}
 	return out
 }
@@ -358,6 +400,27 @@ func extractTypeArg(args []string) (typeVal string, remaining []string) {
 		remaining = append(remaining, arg)
 	}
 	return strings.TrimSpace(typeVal), remaining
+}
+
+// extractStatusArg extracts --status, -s, --статус, -ст from CLI args.
+func extractStatusArg(args []string) (statusVal string, remaining []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--status" || arg == "-s" || arg == "--статус" || arg == "-ст" {
+			if i+1 < len(args) {
+				statusVal = args[i+1]
+				i++
+				continue
+			}
+		} else if strings.HasPrefix(arg, "--status=") || strings.HasPrefix(arg, "-s=") ||
+			strings.HasPrefix(arg, "--статус=") || strings.HasPrefix(arg, "-ст=") {
+			parts := strings.SplitN(arg, "=", 2)
+			statusVal = parts[1]
+			continue
+		}
+		remaining = append(remaining, arg)
+	}
+	return strings.TrimSpace(statusVal), remaining
 }
 
 // trimPrefixWord checks if s starts with any of prefixes followed by a delimiter (space, colon, '=').

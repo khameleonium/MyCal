@@ -65,6 +65,11 @@ func TestStaticFrontendServed(t *testing.T) {
 	if !bytes.Contains(rec.Body.Bytes(), []byte("MyCal Web Dashboard")) {
 		t.Errorf("GET /: response does not contain title")
 	}
+	for _, preset := range []string{"Сейчас", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "00:00"} {
+		if !bytes.Contains(rec.Body.Bytes(), []byte(preset)) {
+			t.Errorf("GET /: response does not contain time preset %q", preset)
+		}
+	}
 
 	// 2. CSS
 	req = httptest.NewRequest(http.MethodGet, "/style.css", nil)
@@ -143,10 +148,76 @@ func TestRangeAndRefQueryAPI(t *testing.T) {
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &res1)
 	if res1.Count != 2 {
-		t.Errorf("expected 2 sessions in range, got %d", res1.Count)
+		t.Errorf("expected 2 in range, got %d", res1.Count)
 	}
 
-	// 2. InRange outside
+	// 2. Filter by status
+	reqStatus := httptest.NewRequest(http.MethodGet, "/api/sessions?status=Активно", nil)
+	recStatus := httptest.NewRecorder()
+	handler.ServeHTTP(recStatus, reqStatus)
+	var resStatus struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(recStatus.Body.Bytes(), &resStatus)
+	if resStatus.Count != 1 {
+		t.Errorf("expected 1 active session, got %d", resStatus.Count)
+	}
+
+	// 3. Multi-criteria: type + status + duration
+	reqMulti := httptest.NewRequest(http.MethodGet, "/api/sessions?type=Стрельба%20из%20лука&status=Активно&min_dur=50", nil)
+	recMulti := httptest.NewRecorder()
+	handler.ServeHTTP(recMulti, reqMulti)
+	var resMulti struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(recMulti.Body.Bytes(), &resMulti)
+	if resMulti.Count != 1 {
+		t.Errorf("expected 1 session matching multi-filter, got %d", resMulti.Count)
+	}
+
+	// 4. Multi-criteria non-matching
+	reqNone := httptest.NewRequest(http.MethodGet, "/api/sessions?type=Стрельба%20из%20лука&status=Пропущено", nil)
+	recNone := httptest.NewRecorder()
+	handler.ServeHTTP(recNone, reqNone)
+	var resNone struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(recNone.Body.Bytes(), &resNone)
+	if resNone.Count != 0 {
+		t.Errorf("expected 0 sessions matching conflicting filters, got %d", resNone.Count)
+	}
+
+	// 4b. Explicit none matching (all types or statuses deselected)
+	reqAllDeselected := httptest.NewRequest(http.MethodGet, "/api/sessions?type=__none__", nil)
+	recAllDeselected := httptest.NewRecorder()
+	handler.ServeHTTP(recAllDeselected, reqAllDeselected)
+	var resDeselected struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(recAllDeselected.Body.Bytes(), &resDeselected)
+	if resDeselected.Count != 0 {
+		t.Errorf("expected 0 sessions when type=__none__, got %d", resDeselected.Count)
+	}
+
+	// 4c. Separate visibility vs stats: hide from feed (type=__none__) but count in stats (stats_type=Стрельба из лука)
+	reqHideFeedCountStats := httptest.NewRequest(http.MethodGet, "/api/sessions?period=all&type=__none__&stats_type=Стрельба%20из%20лука", nil)
+	recHideFeedCountStats := httptest.NewRecorder()
+	handler.ServeHTTP(recHideFeedCountStats, reqHideFeedCountStats)
+	var resHideFeed struct {
+		Sessions      []models.Session `json:"sessions"`
+		Count         int              `json:"count"`
+		ExcludedCount int              `json:"excluded_count"`
+		TotalHours    float64          `json:"total_hours"`
+	}
+	_ = json.Unmarshal(recHideFeedCountStats.Body.Bytes(), &resHideFeed)
+	if len(resHideFeed.Sessions) != 0 {
+		t.Errorf("expected 0 sessions visible in feed, got %d", len(resHideFeed.Sessions))
+	}
+	if resHideFeed.Count != 1 || resHideFeed.TotalHours <= 0 {
+		t.Errorf("expected 1 session counted in stats with >0 hours, got count=%d, hours=%.1f", resHideFeed.Count, resHideFeed.TotalHours)
+	}
+
+	// 5. InRange outside
 	req = httptest.NewRequest(http.MethodGet, "/api/sessions?start=2026-12-01&end=2026-12-31", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -249,6 +320,65 @@ func TestCreateAndRepeatSessionAPI(t *testing.T) {
 	series := svc.BySeries(res.SeriesID)
 	if len(series) != 3 {
 		t.Errorf("expected 3 sessions in service, got %d", len(series))
+	}
+
+	// Test repeating on specific days of week: Mon, Tue, Fri (1, 2, 5) with lenient time "1 00"
+	payloadDays := `{
+		"date": "2026-11-02",
+		"time": "1 00",
+		"name": "Тренировка Пн Вт Пт",
+		"type": "Спорт",
+		"duration": 60,
+		"repeat": "w",
+		"repeat_days": [1, 2, 5],
+		"repeat_until": "2026-11-13"
+	}`
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewBufferString(payloadDays))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST repeat_days: got %d, body: %s", rec.Code, rec.Body.String())
+	}
+	var resDays struct {
+		Ok       bool   `json:"ok"`
+		Count    int    `json:"count"`
+		SeriesID string `json:"series_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resDays)
+	// Initial on Nov 2 (Mon), then Nov 3 (Tue), Nov 6 (Fri), Nov 9 (Mon), Nov 10 (Tue), Nov 13 (Fri) -> Total 6
+	if resDays.Count != 6 {
+		t.Errorf("expected 6 sessions in week days series, got %d", resDays.Count)
+	}
+	seriesDays := svc.BySeries(resDays.SeriesID)
+	if len(seriesDays) != 6 {
+		t.Errorf("expected 6 sessions in service, got %d", len(seriesDays))
+	}
+	if len(seriesDays) > 0 && seriesDays[0].Time != "01:00" {
+		t.Errorf("expected lenient time '1 00' to be parsed as '01:00', got %s", seriesDays[0].Time)
+	}
+
+	// Test creating a session with no_stats=true and custom color
+	payloadColor := `{
+		"date": "2026-11-20",
+		"time": "15:00",
+		"name": "Запись с подсветкой и без учёта",
+		"type": "Особое",
+		"duration": 45,
+		"no_stats": true,
+		"color": "#ef4444"
+	}`
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewBufferString(payloadColor))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST no_stats and color: got %d, body: %s", rec.Code, rec.Body.String())
+	}
+	var resColor struct {
+		Session models.Session `json:"session"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resColor)
+	if !resColor.Session.NoStats || resColor.Session.Color != "#ef4444" {
+		t.Errorf("expected NoStats=true, Color=#ef4444, got %+v", resColor.Session)
 	}
 }
 
@@ -354,6 +484,47 @@ func TestCashAndBatchOperationsAPI(t *testing.T) {
 	}
 	if _, ok := svc.ByID("20261104100000"); ok {
 		t.Errorf("session 1 was not batch deleted")
+	}
+
+	// 4. Test cash_mode filter in GET /api/sessions
+	_ = svc.Add(models.Session{
+		ID:       "20261104190000",
+		Time:     "19:00",
+		Name:     "Расход на закупку",
+		Type:     "Расход",
+		Duration: 30,
+		Cash:     -500,
+	})
+	_ = svc.Save(context.Background())
+
+	// Test cash_mode=negative
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions?period=all&cash_mode=negative", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET cash_mode=negative: got %d", rec.Code)
+	}
+	var resNeg struct {
+		Sessions []models.Session `json:"sessions"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resNeg)
+	if len(resNeg.Sessions) != 1 || resNeg.Sessions[0].Cash != -500 {
+		t.Errorf("expected 1 session with cash -500, got %d", len(resNeg.Sessions))
+	}
+
+	// Test cash_mode=positive
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions?period=all&cash_mode=positive", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET cash_mode=positive: got %d", rec.Code)
+	}
+	var resPos struct {
+		Sessions []models.Session `json:"sessions"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resPos)
+	if len(resPos.Sessions) != 1 || resPos.Sessions[0].Cash != 1.0 {
+		t.Errorf("expected 1 session with cash 1.0, got %d", len(resPos.Sessions))
 	}
 }
 
@@ -886,5 +1057,194 @@ func TestLocaleTemplateAPI(t *testing.T) {
 	meta, ok := res["_meta"].(map[string]any)
 	if !ok || meta["code"] != "de" {
 		t.Errorf("expected template code 'de', got %v", meta["code"])
+	}
+}
+
+func TestFilterProfilesAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Initial GET - empty or default
+	req := httptest.NewRequest(http.MethodGet, "/api/filter-profiles", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/filter-profiles failed: status %d", rec.Code)
+	}
+
+	// 2. POST create a profile
+	profile := models.FilterProfile{
+		Name:          "Work Tasks",
+		Types:         []string{"Работа", "Проект"},
+		StatsTypes:    []string{"Работа"},
+		Statuses:      []string{"активна"},
+		CashMode:      "positive",
+		MinCash:       "100",
+		MaxCash:       "500",
+		Period:        "month",
+		OnlyUncounted: false,
+	}
+	body, _ := json.Marshal(profile)
+	req = httptest.NewRequest(http.MethodPost, "/api/filter-profiles", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/filter-profiles failed: status %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. GET check saved profile
+	req = httptest.NewRequest(http.MethodGet, "/api/filter-profiles", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var getRes struct {
+		Profiles map[string]models.FilterProfile `json:"profiles"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&getRes); err != nil {
+		t.Fatalf("decode GET /api/filter-profiles failed: %v", err)
+	}
+	p, ok := getRes.Profiles["Work Tasks"]
+	if !ok {
+		t.Fatalf("expected profile 'Work Tasks' in profiles")
+	}
+	if len(p.Types) != 2 || p.CashMode != "positive" || p.MinCash != "100" {
+		t.Errorf("unexpected profile contents: %+v", p)
+	}
+
+	// 4. DELETE the profile
+	req = httptest.NewRequest(http.MethodDelete, "/api/filter-profiles/Work%20Tasks", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/filter-profiles failed: status %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 5. GET check deleted
+	req = httptest.NewRequest(http.MethodGet, "/api/filter-profiles", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var getRes2 struct {
+		Profiles map[string]models.FilterProfile `json:"profiles"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&getRes2)
+	if _, exists := getRes2.Profiles["Work Tasks"]; exists {
+		t.Errorf("expected 'Work Tasks' to be deleted")
+	}
+}
+
+func TestLastFilterAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Initial GET /api/last-filter should have null filter
+	req := httptest.NewRequest(http.MethodGet, "/api/last-filter", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/last-filter failed: status %d", rec.Code)
+	}
+	var res1 struct {
+		LastFilter *models.FilterProfile `json:"last_filter"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&res1); err != nil {
+		t.Fatalf("decode res1 failed: %v", err)
+	}
+	if res1.LastFilter != nil {
+		t.Fatalf("expected initial last_filter to be nil, got: %+v", res1.LastFilter)
+	}
+
+	// 2. POST /api/last-filter to save active filters
+	profile := models.FilterProfile{
+		Types:         []string{"Работа"},
+		StatsTypes:    []string{"Работа"},
+		Statuses:      []string{"активна"},
+		StatsStatuses: []string{"активна"},
+		CashMode:      "positive",
+		Series:        "all",
+		Period:        "week",
+		OnlyUncounted: false,
+	}
+	postData, _ := json.Marshal(map[string]interface{}{
+		"last_filter": profile,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/last-filter", bytes.NewReader(postData))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/last-filter failed: status %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. GET /api/last-filter returns saved profile
+	req = httptest.NewRequest(http.MethodGet, "/api/last-filter", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var res2 struct {
+		LastFilter *models.FilterProfile `json:"last_filter"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&res2); err != nil {
+		t.Fatalf("decode res2 failed: %v", err)
+	}
+	if res2.LastFilter == nil {
+		t.Fatalf("expected last_filter to be present")
+	}
+	if len(res2.LastFilter.Types) != 1 || res2.LastFilter.Types[0] != "Работа" || res2.LastFilter.Period != "week" {
+		t.Fatalf("unexpected last_filter: %+v", res2.LastFilter)
+	}
+
+	// 4. GET /api/config also includes config.last_filter
+	req = httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var cfgRes struct {
+		Config struct {
+			LastFilter *models.FilterProfile `json:"last_filter"`
+		} `json:"config"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&cfgRes); err != nil {
+		t.Fatalf("decode cfgRes failed: %v", err)
+	}
+	if cfgRes.Config.LastFilter == nil || cfgRes.Config.LastFilter.Period != "week" {
+		t.Fatalf("expected config.last_filter to have period=week, got: %+v", cfgRes.Config.LastFilter)
+	}
+
+	// 5. DELETE /api/last-filter clears filter
+	req = httptest.NewRequest(http.MethodDelete, "/api/last-filter", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/last-filter failed: status %d", rec.Code)
+	}
+
+	// 6. Verify GET /api/last-filter is nil
+	req = httptest.NewRequest(http.MethodGet, "/api/last-filter", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var res3 struct {
+		LastFilter *models.FilterProfile `json:"last_filter"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&res3)
+	if res3.LastFilter != nil {
+		t.Fatalf("expected last_filter to be nil after DELETE, got: %+v", res3.LastFilter)
+	}
+
+	// 7. POST with clear: true
+	postData2, _ := json.Marshal(map[string]interface{}{
+		"last_filter": profile,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/last-filter", bytes.NewReader(postData2))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	clearData, _ := json.Marshal(map[string]interface{}{
+		"clear": true,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/last-filter", bytes.NewReader(clearData))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var res4 struct {
+		LastFilter *models.FilterProfile `json:"last_filter"`
+	}
+	_ = json.NewDecoder(rec.Body).Decode(&res4)
+	if res4.LastFilter != nil {
+		t.Fatalf("expected last_filter to be nil after clear:true, got: %+v", res4.LastFilter)
 	}
 }

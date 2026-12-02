@@ -101,18 +101,77 @@
         </div>
       </div>
 
-      <!-- Quick Category / Type Filter -->
-      <div class="sidebar-section types-section">
+      <!-- Comprehensive Filters Sidebar -->
+      <div class="sidebar-section filters-section">
         <div class="sidebar-section-title">
-          <span>Типы записей</span>
-          <div class="type-actions">
-            <button type="button" class="btn-text" onclick="toggleAllTypes(true)" title="Выбрать все">+</button>
-            <button type="button" class="btn-text" onclick="toggleAllTypes(false)" title="Снять все">−</button>
+          <span>Фильтры</span>
+          <div class="filter-sidebar-actions">
+            <button type="button" class="btn-text btn-reset-all" id="btnResetSidebarFilters" onclick="clearAllFilters()" title="Сбросить все активные фильтры" style="display:none; color: var(--accent-red);">✕ Сброс</button>
           </div>
         </div>
 
-        <div class="types-filter-list" id="typesFilterList">
-          <!-- Dynamically populated with checkboxes -->
+        <!-- Filter Profiles Bar -->
+        <div class="filter-profiles-bar" id="filterProfilesSidebarBar">
+          <div style="display: flex; gap: 4px; align-items: center;">
+            <select id="filterProfileSelect" class="form-input form-input-sm" style="flex: 1; padding: 2px 6px; font-size: 0.78rem;" onchange="onFilterProfileChange(this.value)" title="Выбрать сохранённый профиль фильтров">
+              <option value="">(Профиль не выбран)</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="saveCurrentFilterProfile()" title="Сохранить текущие фильтры как профиль" style="padding: 2px 7px; font-size: 0.78rem;">💾</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnDeleteFilterProfile" onclick="deleteCurrentFilterProfile()" title="Удалить выбранный профиль" style="padding: 2px 7px; font-size: 0.78rem; display: none; color: var(--accent-red);">✕</button>
+          </div>
+        </div>
+
+        <!-- Filter Sub-Section: Categories / Types -->
+        <div class="filter-group">
+          <div class="filter-group-header">
+            <span class="filter-group-title">🏷️ Типы записей</span>
+            <div class="type-actions">
+              <button type="button" class="btn-text" onclick="toggleAllTypes(true)" title="Выбрать все">+</button>
+              <button type="button" class="btn-text" onclick="toggleAllTypes(false)" title="Снять все">−</button>
+            </div>
+          </div>
+          <div class="types-filter-list" id="typesFilterList">
+            <!-- Dynamically populated with checkboxes -->
+          </div>
+        </div>
+
+        <!-- Filter Sub-Section: Statuses -->
+        <div class="filter-group" style="margin-top: 10px;">
+          <div class="filter-group-header">
+            <span class="filter-group-title">📌 Статусы</span>
+            <div class="type-actions">
+              <button type="button" class="btn-text" onclick="toggleAllStatuses(true)" title="Выбрать все">+</button>
+              <button type="button" class="btn-text" onclick="toggleAllStatuses(false)" title="Снять все">−</button>
+            </div>
+          </div>
+          <div class="statuses-filter-list" id="statusesFilterList">
+            <!-- Dynamically populated with checkboxes -->
+          </div>
+        </div>
+
+        <!-- Filter Sub-Section: Quick Cash & Series pills -->
+        <div class="filter-group compact-toggles" style="margin-top: 10px;">
+          <div class="filter-group-header">
+            <span class="filter-group-title">💰 Кэш</span>
+          </div>
+          <div class="filter-pill-row" id="cashFilterPills">
+            <button type="button" class="filter-pill active" data-cash="all" onclick="setCashFilter('all')">Все</button>
+            <button type="button" class="filter-pill" data-cash="has_cash" onclick="setCashFilter('has_cash')">С кэшем (≠0)</button>
+            <button type="button" class="filter-pill" data-cash="positive" onclick="setCashFilter('positive')">Кэш > 0</button>
+            <button type="button" class="filter-pill" data-cash="negative" onclick="setCashFilter('negative')">Кэш &lt; 0</button>
+            <button type="button" class="filter-pill" data-cash="no_cash" onclick="setCashFilter('no_cash')">Без кэша (=0)</button>
+          </div>
+        </div>
+
+        <div class="filter-group compact-toggles" style="margin-top: 10px;">
+          <div class="filter-group-header">
+            <span class="filter-group-title">🔁 Повторы</span>
+          </div>
+          <div class="filter-pill-row" id="seriesFilterPills">
+            <button type="button" class="filter-pill active" data-series="all" onclick="setSeriesFilter('all')">Все</button>
+            <button type="button" class="filter-pill" data-series="series_only" onclick="setSeriesFilter('series_only')">Серии</button>
+            <button type="button" class="filter-pill" data-series="single_only" onclick="setSeriesFilter('single_only')">Одиночные</button>
+          </div>
         </div>
       </div>
     </aside>
@@ -141,8 +200,9 @@
           <button type="button" class="btn btn-subtle" id="btnSelectAll" onclick="toggleSelectAllFiltered()" title="Выбрать все записи на странице">
             <span id="btnSelectAllIcon">☑️</span> <span>Выбрать все</span>
           </button>
-          <button type="button" class="btn btn-subtle" onclick="openTypeModal()" title="Фильтр по типам (t)">
-            <span>🏷️ Типы</span>
+          <button type="button" class="btn btn-subtle" id="btnFilterModal" onclick="openFilterModal()" title="Комплексный фильтр записей (f / t)">
+            <span>🔍 Фильтры</span>
+            <span class="filter-count-badge" id="filterCountBadge" style="display:none;">0</span>
           </button>
           <button type="button" class="btn btn-subtle" onclick="exportCurrentSessionsCSV()" title="Экспорт текущей выборки в CSV (x)">
             <span>📤 CSV</span>
@@ -157,6 +217,13 @@
         </div>
       </div>
 
+      <!-- ACTIVE FILTERS BAR (Appears when any filter is active) -->
+      <div class="active-filters-bar" id="activeFiltersBar" style="display: none;">
+        <span class="active-filters-label">Фильтры:</span>
+        <div class="active-filters-list" id="activeFiltersList"></div>
+        <button type="button" class="btn-clear-filters" onclick="clearAllFilters()" title="Сбросить все активные фильтры">✕ Сбросить всё</button>
+      </div>
+
       <!-- BATCH ACTION BAR (Appears when sessions are selected) -->
       <div class="batch-action-bar" id="batchActionBar" style="display: none;">
         <div class="batch-bar-left">
@@ -164,7 +231,9 @@
           <button type="button" class="btn-text" onclick="clearSelection()" style="color: var(--text-dim); font-size: 0.76rem;">Снять выбор</button>
         </div>
         <div class="batch-bar-actions">
-          <button type="button" class="btn btn-subtle btn-sm" onclick="openBatchStatusPicker(event)">🏷️ Сменить статус...</button>
+          <button type="button" class="btn btn-subtle btn-sm" onclick="openBatchStatusPicker(event)">🏷️ Статус...</button>
+          <button type="button" class="btn btn-subtle btn-sm" onclick="toggleBatchStatsAccounting()">📊 Учёт в стат...</button>
+          <button type="button" class="btn btn-subtle btn-sm" onclick="openBatchColorPicker(event)">🎨 Цвет...</button>
           <button type="button" class="btn btn-subtle btn-sm" onclick="openBatchEditFieldModal()">✏️ Редактировать поле...</button>
           <button type="button" class="btn btn-subtle btn-sm" onclick="openBatchMoveModal()">⇄ В календарь...</button>
           <button type="button" class="btn btn-danger btn-sm" onclick="openBatchDeleteModal()">🗑️ Удалить</button>
@@ -240,7 +309,7 @@
           <span>Длит.</span>
           <span class="th-arrow" id="sortArrow-duration"></span>
         </button>
-        <button type="button" class="th-col" data-sort="cash" onclick="setSort('cash')" title="Сортировать по сумме / кэшу">
+        <button type="button" class="th-col" data-sort="cash" onclick="setSort('cash')" title="Сортировать по кэшу">
           <span>Кэш</span>
           <span class="th-arrow" id="sortArrow-cash"></span>
         </button>
@@ -293,20 +362,27 @@
         </div>
 
         <div class="stats-hero stats-hero-3">
-          <div>
+          <div class="stat-col stat-col-time">
             <div class="stat-lbl">ОБЩЕЕ ВРЕМЯ</div>
             <div class="stat-val-big" id="statsTotalHours">0.0 ч</div>
             <div class="stat-sub" id="statsTotalMin">0 минут</div>
           </div>
-          <div style="text-align: center;">
+          <div class="stat-col stat-col-cash">
             <div class="stat-lbl">КЭШ</div>
             <div class="stat-val-big stat-yellow" id="statsTotalCash">0.0</div>
+            <div class="stat-sub" id="statsTotalCashSub">&nbsp;</div>
           </div>
-          <div style="text-align: right;">
+          <div class="stat-col stat-col-count">
             <div class="stat-lbl">ЗАПИСЕЙ</div>
             <div class="stat-val-big stat-green" id="statsTotalCount">0</div>
             <div class="stat-sub" id="statsAvgDur">средн. 0 мин</div>
           </div>
+        </div>
+
+        <div id="statsUncountedBox" class="stats-uncounted-box" style="display: none;">
+          <a href="javascript:void(0)" class="stats-uncounted-link" onclick="toggleOnlyUncountedFilter()">
+            Не учтено записей: <span id="statsUncountedCount">0</span>
+          </a>
         </div>
 
         <div class="stats-breakdown-title">Время по типам:</div>
@@ -384,6 +460,13 @@
     <span>🏷️ Изменить статус...</span>
     <span class="ctx-shortcut">v / s</span>
   </button>
+  <button type="button" class="ctx-item" onclick="ctxToggleStats()">
+    <span>📊 Учёт в статистике</span>
+    <span class="ctx-shortcut">u</span>
+  </button>
+  <button type="button" class="ctx-item" onclick="ctxChangeColor()">
+    <span>🎨 Цвет подсветки...</span>
+  </button>
   <button type="button" class="ctx-item" onclick="ctxDuplicate()">
     <span>📋 Дублировать запись</span>
     <span class="ctx-shortcut">c</span>
@@ -420,10 +503,9 @@
           </div>
           <div class="form-group" id="formTimeGroup">
             <label for="formTime" class="form-label">Время (ЧЧ:ММ):</label>
-            <div style="display:flex;gap:6px;">
-              <select id="formTime" class="form-select" style="flex:1;" onchange="if(this.value==='__custom__') openCustomTimeModal();">
-              </select>
-              <button type="button" class="btn btn-secondary" onclick="openCustomTimeModal()" title="Указать другое время">+</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="text" id="formTime" class="form-input" style="flex:1;font-size:0.95rem;letter-spacing:0.04em;" placeholder="10:00" autocomplete="off" onblur="normalizeFormTimeInput(this)" onkeydown="if(event.key==='Enter'){normalizeFormTimeInput(this);event.preventDefault();}">
+              <button type="button" class="btn btn-secondary" id="formTimeWheelBtn" onclick="openTimeWheelPickerModal()" title="Выбрать время (прокрутка часов и минут)" aria-label="Выбрать время" style="padding: 6px 12px; font-size: 1.15rem; cursor: pointer;">🕒</button>
             </div>
           </div>
         </div>
@@ -472,6 +554,39 @@
           <textarea id="formNotes" class="form-textarea" rows="2" placeholder="Дополнительные детали, мишени, контакты..."></textarea>
         </div>
 
+        <!-- OPTION: COUNT IN STATS -->
+        <div class="form-group" style="margin-top: 6px; padding: 6px 10px; background: rgba(255, 255, 255, 0.03); border-radius: var(--radius-sm); border: 1px solid rgba(255, 255, 255, 0.05);">
+          <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="formCountInStats" checked style="width: 17px; height: 17px; accent-color: var(--accent-cyan); cursor: pointer;">
+            <span style="font-weight: 600; font-size: 0.88rem; color: var(--text-main);">📊 Учитывать в статистике</span>
+          </label>
+          <div style="font-size: 0.74rem; color: var(--text-dim); margin-left: 25px; margin-top: 2px;">
+            Если снять флажок, эта запись будет скрыта из расчёта общих часов и кэша в статистике.
+          </div>
+        </div>
+
+        <!-- OPTION: RECORD COLOR / BACKLIGHT -->
+        <div class="form-group" style="margin-top: 10px;">
+          <label class="form-label">Цвет записи (подсветка под ней):</label>
+          <div class="color-swatches-row" id="formColorSwatches" style="margin-top: 4px;">
+            <button type="button" class="color-swatch-btn none-swatch active" data-color="" onclick="selectFormColor('')" title="Без цвета">✕</button>
+            <button type="button" class="color-swatch-btn" data-color="#ef4444" style="background:#ef4444;" onclick="selectFormColor('#ef4444')" title="Красный"></button>
+            <button type="button" class="color-swatch-btn" data-color="#f97316" style="background:#f97316;" onclick="selectFormColor('#f97316')" title="Оранжевый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#eab308" style="background:#eab308;" onclick="selectFormColor('#eab308')" title="Жёлтый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#22c55e" style="background:#22c55e;" onclick="selectFormColor('#22c55e')" title="Зелёный"></button>
+            <button type="button" class="color-swatch-btn" data-color="#06b6d4" style="background:#06b6d4;" onclick="selectFormColor('#06b6d4')" title="Голубой"></button>
+            <button type="button" class="color-swatch-btn" data-color="#3b82f6" style="background:#3b82f6;" onclick="selectFormColor('#3b82f6')" title="Синий"></button>
+            <button type="button" class="color-swatch-btn" data-color="#a855f7" style="background:#a855f7;" onclick="selectFormColor('#a855f7')" title="Фиолетовый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#ec4899" style="background:#ec4899;" onclick="selectFormColor('#ec4899')" title="Розовый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#64748b" style="background:#64748b;" onclick="selectFormColor('#64748b')" title="Серый"></button>
+            <label class="color-swatch-btn" id="formCustomColorBtn" title="Выбрать цвет из полной палитры" style="background: linear-gradient(135deg, #ef4444, #3b82f6, #22c55e); font-size: 0.8rem; cursor: pointer; color: #fff;">
+              🎨
+              <input type="color" id="formCustomColorInput" style="display:none;" onchange="selectFormColor(this.value)">
+            </label>
+            <input type="hidden" id="formSessionColor" value="">
+          </div>
+        </div>
+
         <!-- REPEAT SECTION (Only for New Sessions) -->
         <div id="repeatSection" class="repeat-box">
           <div class="form-group">
@@ -483,8 +598,37 @@
               <option value="m">Каждый месяц (m)</option>
             </select>
           </div>
-          <div class="form-group" id="repeatUntilGroup" style="display: none; margin-top: 8px;">
-            <label for="formRepeatUntil" class="form-label">Повторять до даты включительно:</label>
+
+          <!-- Specific weekdays selection -->
+          <div class="form-group" id="repeatDaysGroup" style="display: none; margin-top: 10px;">
+            <label class="form-label" style="margin-bottom: 5px; font-size: 0.85rem;">Дни недели для повтора:</label>
+            <div class="repeat-days-bar" id="repeatDaysBar" style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="repeat-day-pill" data-day="1" onclick="toggleRepeatDay(1)">Пн</button>
+              <button type="button" class="repeat-day-pill" data-day="2" onclick="toggleRepeatDay(2)">Вт</button>
+              <button type="button" class="repeat-day-pill" data-day="3" onclick="toggleRepeatDay(3)">Ср</button>
+              <button type="button" class="repeat-day-pill" data-day="4" onclick="toggleRepeatDay(4)">Чт</button>
+              <button type="button" class="repeat-day-pill" data-day="5" onclick="toggleRepeatDay(5)">Пт</button>
+              <button type="button" class="repeat-day-pill" data-day="6" onclick="toggleRepeatDay(6)">Сб</button>
+              <button type="button" class="repeat-day-pill" data-day="7" onclick="toggleRepeatDay(7)">Вс</button>
+            </div>
+            <div style="display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatDaysPreset('workdays')">Будни (Пн-Пт)</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatDaysPreset('weekends')">Выходные</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatDaysPreset('all')">Все дни</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatDaysPreset('clear')">Сбросить</button>
+            </div>
+          </div>
+
+          <!-- Repeat End Date & Presets -->
+          <div class="form-group" id="repeatUntilGroup" style="display: none; margin-top: 10px;">
+            <label for="formRepeatUntil" class="form-label">Окончание периода повторения:</label>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatUntilPreset('year_end')">До конца года</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatUntilPreset('1m')">+1 месяц</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatUntilPreset('3m')">+3 месяца</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatUntilPreset('6m')">+6 месяцев</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="setRepeatUntilPreset('1y')">+1 год</button>
+            </div>
             <input type="date" id="formRepeatUntil" class="form-input">
           </div>
         </div>
@@ -540,6 +684,143 @@
   </div>
 </dialog>
 
+<!-- CREATE STATUS WITH COLOR MODAL -->
+<dialog id="modalCreateStatus" aria-labelledby="createStatusTitle">
+  <div class="modal-card" style="max-width: 440px; width: 90vw;">
+    <div class="modal-hdr">
+      <h3 id="createStatusTitle">Новый статус</h3>
+      <button type="button" class="btn-close" onclick="closeModal('modalCreateStatus')">✕</button>
+    </div>
+    <form id="createStatusForm" onsubmit="submitCreateStatusModal(event)">
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px;">
+        <div class="form-group">
+          <label for="createStatusNameInput" class="form-label">Название статуса:</label>
+          <input type="text" id="createStatusNameInput" class="form-input" required placeholder="Например: В ожидании" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Цвет статуса:</label>
+          <div class="color-swatches-row" id="createStatusColorSwatches" style="margin-top: 4px;">
+            <button type="button" class="color-swatch-btn active" data-color="#06b6d4" style="background:#06b6d4;" onclick="selectCreateStatusColor('#06b6d4')" title="Голубой"></button>
+            <button type="button" class="color-swatch-btn" data-color="#22c55e" style="background:#22c55e;" onclick="selectCreateStatusColor('#22c55e')" title="Зелёный"></button>
+            <button type="button" class="color-swatch-btn" data-color="#eab308" style="background:#eab308;" onclick="selectCreateStatusColor('#eab308')" title="Жёлтый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#f97316" style="background:#f97316;" onclick="selectCreateStatusColor('#f97316')" title="Оранжевый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#ef4444" style="background:#ef4444;" onclick="selectCreateStatusColor('#ef4444')" title="Красный"></button>
+            <button type="button" class="color-swatch-btn" data-color="#a855f7" style="background:#a855f7;" onclick="selectCreateStatusColor('#a855f7')" title="Фиолетовый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#ec4899" style="background:#ec4899;" onclick="selectCreateStatusColor('#ec4899')" title="Розовый"></button>
+            <button type="button" class="color-swatch-btn" data-color="#64748b" style="background:#64748b;" onclick="selectCreateStatusColor('#64748b')" title="Серый"></button>
+            <label class="color-swatch-btn" id="createStatusCustomColorBtn" title="Выбрать цвет из полной палитры" style="background: linear-gradient(135deg, #ef4444, #3b82f6, #22c55e); font-size: 0.8rem; cursor: pointer; color: #fff;">
+              🎨
+              <input type="color" id="createStatusCustomColorInput" style="display:none;" onchange="selectCreateStatusColor(this.value)">
+            </label>
+            <input type="hidden" id="createStatusSelectedColor" value="#06b6d4">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalCreateStatus')">Отмена</button>
+        <button type="submit" class="btn btn-primary">Создать статус</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<!-- BATCH COLOR PICKER MODAL -->
+<dialog id="modalBatchColor" aria-labelledby="batchColorTitle">
+  <div class="modal-card" style="max-width: 440px; width: 90vw;">
+    <div class="modal-hdr">
+      <h3 id="batchColorTitle">Цвет для выбранных записей</h3>
+      <button type="button" class="btn-close" onclick="closeModal('modalBatchColor')">✕</button>
+    </div>
+    <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px;">
+      <div id="batchColorCountSub" style="font-size: 0.85rem; color: var(--text-dim);">Будет изменено записей: 0</div>
+      <div class="form-group">
+        <label class="form-label">Выберите цвет подсветки:</label>
+        <div class="color-swatches-row" id="batchColorSwatches" style="margin-top: 6px;">
+          <button type="button" class="color-swatch-btn none-swatch active" data-color="" onclick="applyBatchColor('')" title="Без цвета (сброс)">✕</button>
+          <button type="button" class="color-swatch-btn" data-color="#ef4444" style="background:#ef4444;" onclick="applyBatchColor('#ef4444')" title="Красный"></button>
+          <button type="button" class="color-swatch-btn" data-color="#f97316" style="background:#f97316;" onclick="applyBatchColor('#f97316')" title="Оранжевый"></button>
+          <button type="button" class="color-swatch-btn" data-color="#eab308" style="background:#eab308;" onclick="applyBatchColor('#eab308')" title="Жёлтый"></button>
+          <button type="button" class="color-swatch-btn" data-color="#22c55e" style="background:#22c55e;" onclick="applyBatchColor('#22c55e')" title="Зелёный"></button>
+          <button type="button" class="color-swatch-btn" data-color="#06b6d4" style="background:#06b6d4;" onclick="applyBatchColor('#06b6d4')" title="Голубой"></button>
+          <button type="button" class="color-swatch-btn" data-color="#3b82f6" style="background:#3b82f6;" onclick="applyBatchColor('#3b82f6')" title="Синий"></button>
+          <button type="button" class="color-swatch-btn" data-color="#a855f7" style="background:#a855f7;" onclick="applyBatchColor('#a855f7')" title="Фиолетовый"></button>
+          <button type="button" class="color-swatch-btn" data-color="#ec4899" style="background:#ec4899;" onclick="applyBatchColor('#ec4899')" title="Розовый"></button>
+          <button type="button" class="color-swatch-btn" data-color="#64748b" style="background:#64748b;" onclick="applyBatchColor('#64748b')" title="Серый"></button>
+          <label class="color-swatch-btn" id="batchCustomColorBtn" title="Выбрать цвет из полной палитры" style="background: linear-gradient(135deg, #ef4444, #3b82f6, #22c55e); font-size: 0.8rem; cursor: pointer; color: #fff;">
+            🎨
+            <input type="color" id="batchCustomColorInput" style="display:none;" onchange="applyBatchColor(this.value)">
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" onclick="closeModal('modalBatchColor')">Отмена</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- TIME WHEEL PICKER MODAL (Alarm clock style spinner) -->
+<dialog id="modalTimeWheelPicker" aria-labelledby="timeWheelTitle">
+  <div class="modal-card time-wheel-card" style="max-width: 380px; width: 90vw;">
+    <div class="modal-hdr">
+      <h3 id="timeWheelTitle" style="display: flex; align-items: center; gap: 8px;">
+        <span>🕒</span>
+        <span>Выбор времени</span>
+      </h3>
+      <button type="button" class="btn-close" onclick="closeModal('modalTimeWheelPicker')">✕</button>
+    </div>
+    <div class="modal-body" style="text-align: center; padding: 14px 16px;">
+      <!-- Big Digital Display -->
+      <div class="time-wheel-display" id="timeWheelDisplay">
+        <span id="twDisplayHours">10</span>:<span id="twDisplayMinutes">00</span>
+      </div>
+
+      <!-- Two Wheel Columns: Hours and Minutes -->
+      <div class="time-wheel-columns-wrap">
+        <div class="time-wheel-col">
+          <div class="time-wheel-col-label">Часы</div>
+          <button type="button" class="time-wheel-btn-arrow" onclick="stepWheel('hours', -1)" aria-label="Предыдущий час">▲</button>
+          <div class="time-wheel-scroller" id="wheelHoursScroller" onscroll="onWheelScroll('hours')">
+            <div class="time-wheel-spacer"></div>
+            <!-- 00..23 generated in JS -->
+            <div class="time-wheel-spacer"></div>
+          </div>
+          <button type="button" class="time-wheel-btn-arrow" onclick="stepWheel('hours', 1)" aria-label="Следующий час">▼</button>
+        </div>
+
+        <div class="time-wheel-col-sep">:</div>
+
+        <div class="time-wheel-col">
+          <div class="time-wheel-col-label">Минуты</div>
+          <button type="button" class="time-wheel-btn-arrow" onclick="stepWheel('minutes', -5)" aria-label="Минус 5 минут">▲</button>
+          <div class="time-wheel-scroller" id="wheelMinutesScroller" onscroll="onWheelScroll('minutes')">
+            <div class="time-wheel-spacer"></div>
+            <!-- 00..59 generated in JS -->
+            <div class="time-wheel-spacer"></div>
+          </div>
+          <button type="button" class="time-wheel-btn-arrow" onclick="stepWheel('minutes', 5)" aria-label="Плюс 5 минут">▼</button>
+        </div>
+      </div>
+
+      <!-- Quick presets -->
+      <div class="time-wheel-presets">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('now')">Сейчас</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('06:00')">06:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('09:00')">09:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('12:00')">12:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('15:00')">15:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('18:00')">18:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('21:00')">21:00</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="setWheelTimePreset('00:00')">00:00</button>
+      </div>
+    </div>
+    <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal('modalTimeWheelPicker')">Отмена [Esc]</button>
+      <button type="button" class="btn btn-primary" onclick="confirmTimeWheelPicker()">Выбрать [Enter]</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- DELETE CONFIRMATION MODAL -->
 <dialog id="modalDelete" aria-labelledby="modalDeleteTitle">
   <div class="modal-card">
@@ -579,29 +860,157 @@
   </div>
 </dialog>
 
-<!-- TYPE FILTER MODAL -->
-<dialog id="modalTypes" aria-labelledby="modalTypesTitle">
-  <div class="modal-card">
+<!-- MULTI-CRITERIA FILTER MODAL -->
+<dialog id="modalFilter" aria-labelledby="modalFilterTitle">
+  <div class="modal-card modal-card-wide" style="max-width: 680px;">
     <div class="modal-hdr">
-      <h3 id="modalTypesTitle">Фильтрация по типам</h3>
-      <button type="button" class="btn-close" onclick="closeModal('modalTypes')">✕</button>
+      <h3 id="modalFilterTitle">Фильтр записей</h3>
+      <button type="button" class="btn-close" onclick="closeModal('modalFilter')">✕</button>
     </div>
-    <div class="modal-body">
-      <div class="search-box" style="width: 100%; margin-bottom: 8px;">
-        <span class="search-icon">🔍</span>
-        <input type="search" id="modalTypeSearch" placeholder="Поиск категории (напр. 'стрельб')..." oninput="filterModalTypeList(this.value)">
+    <div class="modal-body" style="padding-top: 8px;">
+      <!-- Filter Profiles in Modal -->
+      <div class="filter-profiles-bar" style="display: flex; gap: 6px; align-items: center; margin-bottom: 12px;">
+        <span style="font-size: 0.8rem; font-weight: 600; color: var(--text-dim); white-space: nowrap;">📂 Профиль:</span>
+        <select id="modalFilterProfileSelect" class="form-input form-input-sm" style="flex: 1; padding: 3px 6px; font-size: 0.78rem;" onchange="onFilterProfileChange(this.value)">
+          <option value="">(Профиль не выбран)</option>
+        </select>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="saveCurrentFilterProfile()" title="Сохранить текущие фильтры как профиль" style="padding: 3px 8px; font-size: 0.78rem;">💾 Сохранить</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="modalBtnDeleteFilterProfile" onclick="deleteCurrentFilterProfile()" title="Удалить выбранный профиль" style="padding: 3px 8px; font-size: 0.78rem; display: none; color: var(--accent-red);">✕ Удалить</button>
       </div>
-      <div class="type-modal-actions">
-        <button type="button" class="btn btn-subtle" onclick="checkAllModalTypes(true)">[+] Выбрать все</button>
-        <button type="button" class="btn btn-subtle" onclick="checkAllModalTypes(false)">[-] Снять все</button>
+
+      <!-- Filter Modal Tabs -->
+      <div class="modal-tab-bar" style="display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-dim); padding-bottom: 8px;">
+        <button type="button" class="btn btn-sm btn-secondary active" id="filterTabBtnTypes" onclick="switchFilterModalTab('types')">🏷️ Типы и статусы</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filterTabBtnRanges" onclick="switchFilterModalTab('ranges')">💰 Кэш и длительность</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="filterTabBtnAdvanced" onclick="switchFilterModalTab('advanced')">⏱️ Время и повторы</button>
       </div>
-      <div class="modal-type-list" id="modalTypeList">
-        <!-- populated dynamically -->
+
+      <!-- Tab 1: Types & Statuses -->
+      <div id="filterTabPanelTypes" class="filter-tab-panel">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+          <!-- Types column -->
+          <div>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <strong style="font-size: 0.82rem;">Типы (категории):</strong>
+              <div class="type-modal-actions" style="margin: 0; display: flex; gap: 4px; font-size: 0.72rem;">
+                <button type="button" class="btn-text" onclick="checkAllModalTypes(true)" title="Показывать все в ленте">[✓ Все]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalTypes(false)" title="Скрыть все из ленты">[Снять]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalTypesCounted(true)" title="Учитывать все в статистике">[# Все]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalTypesCounted(false)" title="Исключить все из статистики">[# Снять]</button>
+              </div>
+            </div>
+            <div class="search-box" style="width: 100%; margin-bottom: 8px;">
+              <span class="search-icon">🔍</span>
+              <input type="search" id="modalTypeSearch" placeholder="Поиск типа..." oninput="filterModalTypeList(this.value)">
+            </div>
+            <div class="modal-type-list" id="modalTypeList" style="max-height: 240px; overflow-y: auto;">
+              <!-- populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Statuses column -->
+          <div>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <strong style="font-size: 0.82rem;">Статусы:</strong>
+              <div class="type-modal-actions" style="margin: 0; display: flex; gap: 4px; font-size: 0.72rem;">
+                <button type="button" class="btn-text" onclick="checkAllModalStatuses(true)" title="Показывать все в ленте">[✓ Все]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalStatuses(false)" title="Скрыть все из ленты">[Снять]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalStatusesCounted(true)" title="Учитывать все в статистике">[# Все]</button>
+                <button type="button" class="btn-text" onclick="checkAllModalStatusesCounted(false)" title="Исключить все из статистики">[# Снять]</button>
+              </div>
+            </div>
+            <div class="search-box" style="width: 100%; margin-bottom: 8px;">
+              <span class="search-icon">🔍</span>
+              <input type="search" id="modalStatusSearch" placeholder="Поиск статуса..." oninput="filterModalStatusList(this.value)">
+            </div>
+            <div class="modal-type-list" id="modalStatusList" style="max-height: 240px; overflow-y: auto;">
+              <!-- populated dynamically -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Cash & Duration -->
+      <div id="filterTabPanelRanges" class="filter-tab-panel" style="display: none;">
+        <!-- Cash Range -->
+        <div style="margin-bottom: 16px;">
+          <label style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">💰 Кэш:</label>
+          <div class="filter-pill-row" id="modalCashPills" style="margin-bottom: 8px;">
+            <button type="button" class="filter-pill active" data-cash="all" onclick="setCashFilter('all')">Все</button>
+            <button type="button" class="filter-pill" data-cash="has_cash" onclick="setCashFilter('has_cash')">С кэшем (≠ 0)</button>
+            <button type="button" class="filter-pill" data-cash="positive" onclick="setCashFilter('positive')">Кэш &gt; 0</button>
+            <button type="button" class="filter-pill" data-cash="negative" onclick="setCashFilter('negative')">Кэш &lt; 0</button>
+            <button type="button" class="filter-pill" data-cash="no_cash" onclick="setCashFilter('no_cash')">Без кэша (= 0)</button>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <div style="flex: 1;">
+              <label for="filterMinCashInput" style="font-size: 0.76rem; color: var(--text-dim);">Кэш от:</label>
+              <input type="number" id="filterMinCashInput" class="form-input" placeholder="0.00" step="any" oninput="onFilterRangeInput()">
+            </div>
+            <div style="flex: 1;">
+              <label for="filterMaxCashInput" style="font-size: 0.76rem; color: var(--text-dim);">Кэш до:</label>
+              <input type="number" id="filterMaxCashInput" class="form-input" placeholder="Макс" step="any" oninput="onFilterRangeInput()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Duration Range -->
+        <div>
+          <label style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">⏱️ Длительность (минуты):</label>
+          <div class="size-pill-group" style="margin-bottom: 8px;">
+            <button type="button" class="size-pill" onclick="quickSetDurationFilter(0, 30)">&lt; 30м</button>
+            <button type="button" class="size-pill" onclick="quickSetDurationFilter(30, 60)">30..60м</button>
+            <button type="button" class="size-pill" onclick="quickSetDurationFilter(60, 120)">1..2ч</button>
+            <button type="button" class="size-pill" onclick="quickSetDurationFilter(120, 0)">&gt; 2ч</button>
+            <button type="button" class="size-pill" onclick="quickSetDurationFilter(0, 0)">Любая</button>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <div style="flex: 1;">
+              <label for="filterMinDurInput" style="font-size: 0.76rem; color: var(--text-dim);">Мин. минут:</label>
+              <input type="number" id="filterMinDurInput" class="form-input" placeholder="0" min="0" oninput="onFilterRangeInput()">
+            </div>
+            <div style="flex: 1;">
+              <label for="filterMaxDurInput" style="font-size: 0.76rem; color: var(--text-dim);">Макс. минут:</label>
+              <input type="number" id="filterMaxDurInput" class="form-input" placeholder="Без ограничения" min="0" oninput="onFilterRangeInput()">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Time & Series -->
+      <div id="filterTabPanelAdvanced" class="filter-tab-panel" style="display: none;">
+        <!-- Series -->
+        <div style="margin-bottom: 16px;">
+          <label style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">🔁 Повторяющиеся серии:</label>
+          <div class="filter-pill-row" id="modalSeriesPills">
+            <button type="button" class="filter-pill active" data-series="all" onclick="setSeriesFilter('all')">Все записи</button>
+            <button type="button" class="filter-pill" data-series="series_only" onclick="setSeriesFilter('series_only')">Только серии</button>
+            <button type="button" class="filter-pill" data-series="single_only" onclick="setSeriesFilter('single_only')">Только одиночные</button>
+          </div>
+        </div>
+
+        <!-- Time Range -->
+        <div>
+          <label style="font-weight: 600; font-size: 0.85rem; display: block; margin-bottom: 6px;">🕒 Время суток (HH:MM):</label>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <div style="flex: 1;">
+              <label for="filterTimeFromInput" style="font-size: 0.76rem; color: var(--text-dim);">Время от:</label>
+              <input type="time" id="filterTimeFromInput" class="form-input" onchange="onFilterRangeInput()">
+            </div>
+            <div style="flex: 1;">
+              <label for="filterTimeToInput" style="font-size: 0.76rem; color: var(--text-dim);">Время до:</label>
+              <input type="time" id="filterTimeToInput" class="form-input" onchange="onFilterRangeInput()">
+            </div>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="modal-footer">
-      <button type="button" class="btn btn-secondary" onclick="closeModal('modalTypes')">Отмена</button>
-      <button type="button" class="btn btn-primary" onclick="applyModalTypes()">Применить фильтр</button>
+    <div class="modal-footer" style="display: flex; justify-content: space-between;">
+      <button type="button" class="btn btn-secondary" onclick="clearAllFilters()" style="color: var(--accent-red);">✕ Сбросить всё</button>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalFilter')">Закрыть</button>
+        <button type="button" class="btn btn-primary" onclick="applyModalFilters()">Применить</button>
+      </div>
     </div>
   </div>
 </dialog>

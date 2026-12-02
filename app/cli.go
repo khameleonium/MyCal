@@ -27,8 +27,19 @@ func (a *App) RunCLI(cmd string, args []string) bool {
 		a.importByArgs(args)
 	case "undo", "u":
 		a.undoCLI()
+	case "color", "col", "цвет":
+		if len(args) == 0 {
+			fmt.Println(color.Yellow("Использование: mycal color <id> [цвет|clear]"))
+			fmt.Println("  Примеры: mycal color 20261114-0900-01 red | #ef4444 | clear")
+		} else if len(args) == 1 {
+			a.setColorCLI(args[0], "")
+		} else {
+			a.setColorCLI(args[0], args[1])
+		}
 	case "today", "t":
 		a.todayView()
+	case "filter", "f", "фильтр":
+		a.filterCLI(args)
 	case "type", "types", "тип", "типы":
 		if len(args) == 0 {
 			a.viewByTypes()
@@ -71,10 +82,18 @@ func (a *App) viewByArgs(args []string) {
 		return
 	}
 	typeFilter, remaining := extractTypeArg(args)
+	statusFilter, remaining := extractStatusArg(remaining)
 	if len(remaining) == 0 {
-		if typeFilter != "" {
-			filtered := filterSessionsByTypes(a.svc.All(), []string{typeFilter})
-			a.renderList(filtered, formatTypesLabel("Все записи", []string{typeFilter}))
+		if typeFilter != "" || statusFilter != "" {
+			fc := calendar.FilterCriteria{}
+			if typeFilter != "" {
+				fc.Types = []string{typeFilter}
+			}
+			if statusFilter != "" {
+				fc.Statuses = []string{statusFilter}
+			}
+			filtered := calendar.FilterSessions(a.svc.All(), fc)
+			a.renderList(filtered, "Все записи ["+fc.Summary()+"]")
 			return
 		}
 		a.viewMenu()
@@ -92,9 +111,16 @@ func (a *App) viewByArgs(args []string) {
 	}
 	sessions := a.svc.InRange(start, end)
 	label := parser.FormatDate(start) + " — " + parser.FormatDate(end)
-	if typeFilter != "" {
-		sessions = filterSessionsByTypes(sessions, []string{typeFilter})
-		label = formatTypesLabel(label, []string{typeFilter})
+	if typeFilter != "" || statusFilter != "" {
+		fc := calendar.FilterCriteria{}
+		if typeFilter != "" {
+			fc.Types = []string{typeFilter}
+		}
+		if statusFilter != "" {
+			fc.Statuses = []string{statusFilter}
+		}
+		sessions = calendar.FilterSessions(sessions, fc)
+		label += " [" + fc.Summary() + "]"
 	}
 	a.renderList(sessions, label)
 }
@@ -125,9 +151,17 @@ func (a *App) exportByArgs(args []string) {
 		return
 	}
 	typeFilter, remaining := extractTypeArg(args)
+	statusFilter, remaining := extractStatusArg(remaining)
 	if len(remaining) == 0 {
-		if typeFilter != "" {
-			filtered := filterSessionsByTypes(a.svc.All(), []string{typeFilter})
+		if typeFilter != "" || statusFilter != "" {
+			fc := calendar.FilterCriteria{}
+			if typeFilter != "" {
+				fc.Types = []string{typeFilter}
+			}
+			if statusFilter != "" {
+				fc.Statuses = []string{statusFilter}
+			}
+			filtered := calendar.FilterSessions(a.svc.All(), fc)
 			a.exportCSV(filtered)
 			return
 		}
@@ -145,8 +179,15 @@ func (a *App) exportByArgs(args []string) {
 		return
 	}
 	sessions := a.svc.InRange(start, end)
-	if typeFilter != "" {
-		sessions = filterSessionsByTypes(sessions, []string{typeFilter})
+	if typeFilter != "" || statusFilter != "" {
+		fc := calendar.FilterCriteria{}
+		if typeFilter != "" {
+			fc.Types = []string{typeFilter}
+		}
+		if statusFilter != "" {
+			fc.Statuses = []string{statusFilter}
+		}
+		sessions = calendar.FilterSessions(sessions, fc)
 	}
 	a.exportCSV(sessions)
 }

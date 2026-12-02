@@ -31,6 +31,7 @@ const (
 	KeyCtrlC
 	KeyCtrlD
 	KeyCtrlQ
+	KeyCtrlZ
 	KeyF1
 	KeyF2
 	KeyF3
@@ -117,6 +118,8 @@ func (kr *KeyReader) readLoop() {
 			kr.send(Key{Type: KeyCtrlD})
 		case 0x11:
 			kr.send(Key{Type: KeyCtrlQ})
+		case 0x1a:
+			kr.send(Key{Type: KeyCtrlZ})
 		case 0x1b: // ESC or escape sequence
 			// Check if another byte follows immediately (within 25ms)
 			if reader.Buffered() == 0 {

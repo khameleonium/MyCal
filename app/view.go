@@ -23,6 +23,8 @@ func (a *App) viewMenu() {
 	a.hint("Полный список всех сохранённых записей")
 	fmt.Println(" t | 5. По типам (фильтр)")
 	a.hint("Выборка по одному или нескольким типам занятий")
+	fmt.Println(" f | 6. Расширенный фильтр (типы, статусы, кэш, серии...)")
+	a.hint("Многопараметрический отбор записей в реальном времени")
 	fmt.Println(" q | 0. Назад")
 	a.hint("Возврат в главное меню")
 
@@ -50,6 +52,9 @@ func (a *App) viewMenu() {
 		sessions, label = a.svc.All(), "Все записи"
 	case match(choice, "5", "t", "т"):
 		a.viewByTypes()
+		return
+	case match(choice, "6", "f", "а", "ф", "фильтр", "filter"):
+		a.filterMenuInteractive(a.svc.All(), "Все записи")
 		return
 	case match(choice, "0", "q"):
 		return
